@@ -1,0 +1,33 @@
+<div id="curation-assistance-banner" class="alert alert-info alert-dismissible" role="alert">
+    <button type="button" class="close" data-dismiss="alert" aria-label="Close"><span aria-hidden="true">&times;</span></button>
+    <div class="curation-heading">
+        <i class="fa fa-info-circle" aria-hidden="true"></i>
+        <strong>
+            Planning to
+            <a href="https://help.hydroshare.org/publishing-in-hydroshare/" target="_blank" rel="noopener">publish this resource</a>
+            and get a permanent DOI?
+        </strong>
+    </div>
+    <button type="button" id="btn-curation-assistance" class="btn btn-primary btn-sm btn-block"
+            data-toggle="modal" data-target="#curation-assistance-dialog">
+        Request pre-publication assistance
+    </button>
+</div>
+<script>
+    (function () {
+        const banner = document.getElementById("curation-assistance-banner");
+
+        // Point the tail at the publish button when it sits just above the banner
+        function placeTail() {
+            const publish = document.querySelector("#publish .icon-button");
+            const b = banner.getBoundingClientRect();
+            const p = publish && publish.getBoundingClientRect();
+            const x = p && p.left + p.width / 2 - b.left;
+            const fits = p && p.width && p.bottom <= b.top && b.top - p.bottom < 60 && x >= 15 && x <= b.width - 15;
+            banner.classList.toggle("has-tail", !!fits);
+            if (fits) banner.style.setProperty("--tail-left", x + "px");
+        }
+        window.addEventListener("load", placeTail);
+        window.addEventListener("resize", placeTail);
+    })();
+</script>
