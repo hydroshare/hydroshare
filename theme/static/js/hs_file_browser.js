@@ -375,8 +375,11 @@ function updateSelectionMenuContext() {
             uiActionStates.setFileSetFileType.disabled = true;
             uiActionStates.setFileSetFileType.fileMenu.hidden = true;
 
-            uiActionStates.preview.disabled = true;
-            uiActionStates.preview.fileMenu.hidden = true;
+            const requiresAgreement = $("#hs-file-browser").attr("data-agreement") === "true";
+            if (requiresAgreement || !HSFilePreview.findRenderer(fileName)) {
+                uiActionStates.preview.disabled = true;
+                uiActionStates.preview.fileMenu.hidden = true;
+            }
 
             if (!fileName.toUpperCase().endsWith(".ZIP")) {
                 uiActionStates.unzip.disabled = true;
@@ -2546,7 +2549,17 @@ $(document).ready(function () {
 
     // Preview data
     $("[data-fb-action='preview']").click(function () {
-        previewData();
+        const selected = $("#fb-files-container li.ui-selected");
+        if (selected.hasClass("fb-folder")) {
+            previewData();
+            return;
+        }
+        HSFilePreview.open({
+            name: selected.children(".fb-file-name").text(),
+            url: selected.attr("data-url"),
+            size: parseInt(selected.children(".fb-file-size").attr("data-file-size"), 10),
+            download: onOpenFile
+        });
     });
 
     // Download method
