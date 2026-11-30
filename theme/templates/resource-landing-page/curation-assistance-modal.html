@@ -6,22 +6,22 @@
                 {% csrf_token %}
                 <div class="modal-header">
                     <button type="button" class="close" data-dismiss="modal" aria-hidden="true">&times;</button>
-                    <h4 class="modal-title" id="curation-assistance-title">Request data curation assistance</h4>
+                    <h4 class="modal-title" id="curation-assistance-title">Request pre-publication assistance</h4>
                 </div>
                 <div class="modal-body">
                     <div class="curation-request-intro">
                         <p>
-                            HydroShare staff can help you prepare this resource for publication at no charge:
-                            structuring your files, improving metadata, or choosing the right repository.
+                            If you have questions about publication or would like guidance on best practices,
+                            HydroShare staff can help you prepare this resource at no charge.
                         </p>
                         <p>
-                            We'll send your request with a link to this resource, and a curator will contact you at
+                            Click below to send a request, and a staff member will contact you at
                             <strong>{{ user.email }}</strong>.
                         </p>
                     </div>
                     <div class="curation-request-success alert alert-success" role="status" style="display: none;">
                         <i class="fa fa-check-circle" aria-hidden="true"></i>
-                        Your request was sent. A curator will contact you at <strong>{{ user.email }}</strong>.
+                        Your request was sent. A staff member will contact you at <strong>{{ user.email }}</strong>.
                     </div>
                     <div class="curation-request-error alert alert-danger" role="alert" style="display: none;">
                         Something went wrong sending your request. Please try again, or email
@@ -60,7 +60,7 @@
                     const bannerBtn = document.getElementById("btn-curation-assistance");
                     if (bannerBtn) {
                         bannerBtn.disabled = true;
-                        bannerBtn.innerHTML = '<i class="fa fa-check" aria-hidden="true"></i> Curation assistance requested';
+                        bannerBtn.innerHTML = '<i class="fa fa-check" aria-hidden="true"></i> Pre-publication assistance requested';
                     }
                 } catch (err) {
                     show(".curation-request-error", true);

@@ -886,6 +886,20 @@ table.info-table > tbody > tr > td {
 
 .res-header-with-aside .res-header-aside {
     flex: 0 0 240px;
+    min-width: 0;
+}
+
+/* Offsets the nested header .container overflowing the page container */
+@media (min-width: 768px) {
+    .res-header-with-aside .res-header-aside {
+        margin-right: 30px;
+    }
+}
+
+@media (min-width: 1200px) {
+    .res-header-with-aside .res-header-aside {
+        flex-basis: 270px;
+    }
 }
 
 @media (max-width: 991px) {
@@ -894,7 +908,7 @@ table.info-table > tbody > tr > td {
     }
 
     .res-header-with-aside .res-header-aside {
-        flex-basis: 100%;
+        flex: 1 1 100%;
     }
 }
 
@@ -907,19 +921,15 @@ table.info-table > tbody > tr > td {
     display: flex;
     gap: 6px;
     align-items: baseline;
-    margin-bottom: 6px;
-}
-
-#curation-assistance-banner p {
-    margin-bottom: 8px;
-}
-
-#curation-assistance-banner p:last-of-type {
     margin-bottom: 12px;
 }
 
-#curation-assistance-banner a:not(.btn) {
-    white-space: nowrap;
+#curation-assistance-banner .curation-heading a {
+    text-decoration: underline;
+}
+
+#curation-assistance-banner .btn {
+    white-space: normal;
 }
 
 #curation-assistance-banner.has-tail::before,
