@@ -10,6 +10,7 @@ from api.celery_app import celery_app
 router = APIRouter()
 logger = logging.getLogger("hs-s3-auth")
 
+
 class S3Event(BaseModel):
     action: str
     bucket: str
