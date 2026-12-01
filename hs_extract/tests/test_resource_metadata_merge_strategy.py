@@ -8,7 +8,7 @@ from tests import read_s3_json, write_s3_json
 
 def _make_resource_metadata_object(resource_id: str) -> BaseMetadataObject:
     return BaseMetadataObject(
-        f"test-bucket/{resource_id}/.hsmetadata/user_metadata.json", True
+        f"test-bucket/{resource_id}/.hsmetadata/user_metadata.json", True, "hydroshare"
     )
 
 
@@ -19,13 +19,22 @@ def _system_metadata_json(resource_id: str) -> dict:
         "doi": "10.4211/hs.system-doi",
         "dateCreated": "2024-01-01T00:00:00",
         "dateModified": "2024-06-01T00:00:00",
-        "datePublished": None,
+        "datePublished": "2024-07-01T00:00:00",
         "status": {
             "public": True,
             "discoverable": True,
-            "published": False,
+            "published": True,
             "shareable": True,
         },
+        "distribution": [
+            {
+                "@type": "DataDownload",
+                "name": "Resource title (BagIt Archive)",
+                "contentUrl": f"https://www.hydroshare.org/hsapi/resource/{resource_id}/",
+                "encodingFormat": "application/zip",
+                "contentSize": "2.500 KB",
+            }
+        ],
     }
 
 

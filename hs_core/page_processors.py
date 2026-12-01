@@ -1,6 +1,7 @@
 """Page processors for hs_core app."""
 
 import json
+import logging
 from dateutil import parser
 
 from django.conf import settings
@@ -16,6 +17,8 @@ from hs_core.views.utils import show_relations_section, \
     rights_allows_copy
 from hs_odm2.models import ODM2Variable
 from .forms import ExtendedMetadataForm
+
+logger = logging.getLogger(__name__)
 
 
 def get_page_context(page, user, resource_edit=False, extended_metadata_layout=None, request=None, content_model=None):
@@ -36,7 +39,12 @@ def get_page_context(page, user, resource_edit=False, extended_metadata_layout=N
         context = get_editable_page_context(content_model, user, extended_metadata_layout, request)
     else:
         context = get_readonly_page_context(content_model, user, request)
-    context['schemaorg_json'] = content_model.get_schemaorg_dict()
+    try:
+        context['schemaorg_json'] = content_model.get_schemaorg_dict()
+    except Exception:
+        # the JSON-LD tag is not essential to the page; don't fail the landing page over it
+        logger.exception(f"Failed to generate schema.org JSON-LD for resource {content_model.short_id}")
+        context['schemaorg_json'] = None
     return context
 
 

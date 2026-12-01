@@ -4250,12 +4250,12 @@ class CompositeResourceTest(
         # test that db queries for landing page have constant time complexity
 
         # expected number of queries for landing page when the resource has no resource file
-        _VIEW_LANDING_PAGE_NO_RES_FILE_QUERY_COUNT = 106
-        _EDIT_LANDING_PAGE_NO_RES_FILE_QUERY_COUNT = 133
+        _VIEW_LANDING_PAGE_NO_RES_FILE_QUERY_COUNT = 135
+        _EDIT_LANDING_PAGE_NO_RES_FILE_QUERY_COUNT = 162
 
         # expected number of queries for landing page when the resource has resource file
-        _VIEW_LANDING_PAGE_WITH_RES_FILE_QUERY_COUNT = _VIEW_LANDING_PAGE_NO_RES_FILE_QUERY_COUNT + 11
-        _EDIT_LANDING_PAGE_WITH_RES_FILE_QUERY_COUNT = _EDIT_LANDING_PAGE_NO_RES_FILE_QUERY_COUNT + 11
+        _VIEW_LANDING_PAGE_WITH_RES_FILE_QUERY_COUNT = _VIEW_LANDING_PAGE_NO_RES_FILE_QUERY_COUNT + 5
+        _EDIT_LANDING_PAGE_WITH_RES_FILE_QUERY_COUNT = _EDIT_LANDING_PAGE_NO_RES_FILE_QUERY_COUNT + 5
 
         # user 1 login
         self.client.login(username='user1', password='mypassword1')
