@@ -9,18 +9,23 @@ test_hydroshare_schemaorg_adapter.py; these tests cover the tag as a whole.
 
 import hashlib
 import json
+import tempfile
+import time
 import uuid
 from unittest import mock
 
+from celery import current_app
 from django.contrib.auth.models import Group
 from django.contrib.sessions.middleware import SessionMiddleware
+from django.core.cache import cache
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import RequestFactory, TestCase
 
 from hs_cloudnative_schemas.schema.base import DataDownload
 from hs_core import hydroshare
 from hs_core import page_processors
 from hs_core.hydroshare.utils import current_site_url
-from hs_core.models import (SPDX_ALGORITHM, SPDX_ALGORITHM_MD5, SPDX_CHECKSUM, SPDX_CHECKSUM_TYPE,
+from hs_core.models import (SPDX_ALGORITHM, SPDX_ALGORITHM_MD5, SPDX_CHECKSUM, SPDX_CHECKSUM_TYPE, BaseResource,
                             NON_SCHEMAORG_USER_METADATA_FIELDS,
                             SPDX_CHECKSUM_VALUE)
 from hs_core.testing import MockS3TestCaseMixin
@@ -92,6 +97,18 @@ def _strip_none(value):
     if isinstance(value, list):
         return [_strip_none(v) for v in value]
     return value
+
+
+def _import_hs_event_s3_tasks():
+    """Import hs_event_s3.tasks, keeping the test run's Celery app current.
+
+    Importing it creates the hs_event_s3 Celery app, which makes itself the current app. hs_core's shared
+    tasks follow the current app, so they would then no longer run eagerly in the rest of the test run.
+    """
+    previous_app = current_app._get_current_object()
+    from hs_event_s3 import tasks
+    previous_app.set_current()
+    return tasks
 
 
 class TestGetSchemaorgDict(MockS3TestCaseMixin, TestCase):
@@ -329,6 +346,129 @@ class TestGetSchemaorgDict(MockS3TestCaseMixin, TestCase):
         multipart upload that is not an MD5 and must not be published."""
         self._publish(bag_checksum='d41d8cd98f00b204e9800998ecf8427e-3')
         self.assertNotIn(SPDX_CHECKSUM, self.resource.get_schemaorg_dict()['distribution'][0])
+
+    def test_distribution_content_size_follows_file_changes(self):
+        """Adding/deleting files rewrites system_metadata.json, so distribution stays current."""
+        upload = SimpleUploadedFile('test.txt', b'x' * 2500)
+        hydroshare.add_resource_files(self.resource.short_id, upload)
+        self.resource.refresh_from_db()
+        system_metadata = self._read_json("system_metadata.json")
+        self.assertEqual(system_metadata['distribution'][0]['contentSize'], '2.500 KB')
+        self.assertEqual(system_metadata['distribution'], self.resource.get_schemaorg_dict()['distribution'])
+        modified_after_add = system_metadata['dateModified']
+
+        hydroshare.delete_resource_file(self.resource.short_id, 'test.txt', self.user)
+        system_metadata = self._read_json("system_metadata.json")
+        self.assertEqual(system_metadata['distribution'][0]['contentSize'], '0.000 KB')
+        self.assertGreaterEqual(system_metadata['dateModified'], modified_after_add)
+
+    def test_distribution_updated_by_s3_proxy_bulk_upload_events(self):
+        """Files uploaded through hs-s3-proxy bypass Django; the hs_event_s3 task that links them to the
+        resource must also rewrite system_metadata.json -- once per batch of uploads, not once per file."""
+        tasks = _import_hs_event_s3_tasks()
+
+        # pre-existing format, so linking the files doesn't create a format element (whose save signal
+        # would rewrite the metadata files anyway)
+        self.resource.metadata.create_element('format', value='text/plain')
+        self.resource.write_django_metadata_json_files()
+        pending_key = tasks._system_metadata_write_pending_key(self.resource.short_id)
+        self.addCleanup(cache.delete, pending_key)
+        self.addCleanup(cache.delete, tasks._system_metadata_last_upload_key(self.resource.short_id))
+
+        with mock.patch.object(tasks.write_system_metadata, 'apply_async') as apply_async:
+            for index in range(3):
+                object_path = f"{self.resource.file_path}/s3_upload_{index}.txt"
+                with tempfile.NamedTemporaryFile(mode='w') as temp_file:
+                    temp_file.write('x' * 1500)
+                    temp_file.flush()
+                    self.resource.get_s3_storage().saveFile(temp_file.name, object_path)
+                tasks.process_s3_event("s3:PutObject", "bucket", object_path, self.user.username, self.user.id)
+
+        self.assertEqual(self.resource.files.count(), 3)
+        apply_async.assert_called_once_with(
+            args=[self.resource.short_id], countdown=tasks.SYSTEM_METADATA_WRITE_DELAY)
+        # nothing written yet
+        self.assertEqual(self._read_json("system_metadata.json")['distribution'][0]['contentSize'], '0.000 KB')
+
+        # once uploads have been quiet for the delay, the scheduled write covers all three files and clears
+        # the pending flag
+        quiet_time = time.time() + tasks.SYSTEM_METADATA_WRITE_DELAY + 1
+        with mock.patch.object(tasks.time, 'time', return_value=quiet_time):
+            tasks.write_system_metadata(self.resource.short_id)
+        self.assertEqual(self._read_json("system_metadata.json")['distribution'][0]['contentSize'], '4.500 KB')
+        self.assertIsNone(cache.get(pending_key))
+
+    def _schedule_system_metadata_write_at(self, tasks, upload_time):
+        """Record an upload to the resource at upload_time, with the write task's queueing mocked out."""
+        with mock.patch.object(tasks.time, 'time', return_value=upload_time), \
+                mock.patch.object(tasks.write_system_metadata, 'apply_async'):
+            tasks.schedule_system_metadata_write(self.resource.short_id)
+
+    def test_system_metadata_write_postponed_by_recent_upload(self):
+        """Each upload resets the wait: a write task that fires within the delay of an upload reschedules."""
+        tasks = _import_hs_event_s3_tasks()
+        resource_id = self.resource.short_id
+        pending_key = tasks._system_metadata_write_pending_key(resource_id)
+        self.addCleanup(cache.delete, pending_key)
+        self.addCleanup(cache.delete, tasks._system_metadata_last_upload_key(resource_id))
+
+        start = time.time()
+        self._schedule_system_metadata_write_at(tasks, start)
+        # a second upload just before the scheduled write fires
+        self._schedule_system_metadata_write_at(tasks, start + tasks.SYSTEM_METADATA_WRITE_DELAY - 1)
+
+        with mock.patch.object(tasks.time, 'time', return_value=start + tasks.SYSTEM_METADATA_WRITE_DELAY), \
+                mock.patch.object(tasks.write_system_metadata, 'apply_async') as apply_async, \
+                mock.patch.object(BaseResource, 'write_system_metadata_json_file') as write_file:
+            tasks.write_system_metadata(resource_id)
+        write_file.assert_not_called()
+        # rescheduled for the delay after the second upload
+        apply_async.assert_called_once_with(args=[resource_id], countdown=tasks.SYSTEM_METADATA_WRITE_DELAY - 1)
+        self.assertIsNotNone(cache.get(pending_key))
+
+        # once the delay after the last upload has passed, it writes and clears the pending flag
+        with mock.patch.object(tasks.time, 'time',
+                               return_value=start + 2 * tasks.SYSTEM_METADATA_WRITE_DELAY - 1), \
+                mock.patch.object(tasks.write_system_metadata, 'apply_async') as apply_async, \
+                mock.patch.object(BaseResource, 'write_system_metadata_json_file') as write_file:
+            tasks.write_system_metadata(resource_id)
+        write_file.assert_called_once_with()
+        apply_async.assert_not_called()
+        self.assertIsNone(cache.get(pending_key))
+
+    def test_system_metadata_write_not_postponed_past_max_delay(self):
+        """Continuous uploads can't postpone the write beyond the max delay after the batch's first upload."""
+        tasks = _import_hs_event_s3_tasks()
+        resource_id = self.resource.short_id
+        pending_key = tasks._system_metadata_write_pending_key(resource_id)
+        self.addCleanup(cache.delete, pending_key)
+        self.addCleanup(cache.delete, tasks._system_metadata_last_upload_key(resource_id))
+
+        start = time.time()
+        self._schedule_system_metadata_write_at(tasks, start)
+        # still uploading right at the max delay
+        max_time = start + tasks.SYSTEM_METADATA_WRITE_MAX_DELAY
+        self._schedule_system_metadata_write_at(tasks, max_time)
+
+        with mock.patch.object(tasks.time, 'time', return_value=max_time), \
+                mock.patch.object(tasks.write_system_metadata, 'apply_async') as apply_async, \
+                mock.patch.object(BaseResource, 'write_system_metadata_json_file') as write_file:
+            tasks.write_system_metadata(resource_id)
+        write_file.assert_called_once_with()
+        apply_async.assert_not_called()
+        self.assertIsNone(cache.get(pending_key))
+
+    def test_failed_system_metadata_scheduling_clears_pending_flag(self):
+        """If the write can't be queued, the pending flag is cleared so the retried event schedules it again."""
+        tasks = _import_hs_event_s3_tasks()
+
+        pending_key = tasks._system_metadata_write_pending_key(self.resource.short_id)
+        self.addCleanup(cache.delete, pending_key)
+        self.addCleanup(cache.delete, tasks._system_metadata_last_upload_key(self.resource.short_id))
+        with mock.patch.object(tasks.write_system_metadata, 'apply_async', side_effect=ConnectionError):
+            with self.assertRaises(ConnectionError):
+                tasks.schedule_system_metadata_write(self.resource.short_id)
+        self.assertIsNone(cache.get(pending_key))
 
     # ------------------------------------------------------------------
     # schema.org compliance
