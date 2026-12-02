@@ -496,6 +496,7 @@ class TestSearchEndpointUnit(SimpleTestCase):
 
     @patch("hs_rest_api.discovery_atlas.MongoDBClient.get_discovery_collection")
     def test_search_endpoint_passes_spatial_bounds_to_search(self, mock_get_discovery_collection):
+        mock_get_discovery_collection.return_value.aggregate.return_value.to_list.return_value = []
         request_factory = APIRequestFactory()
         request = request_factory.get(
             "/discovery-atlas/search",

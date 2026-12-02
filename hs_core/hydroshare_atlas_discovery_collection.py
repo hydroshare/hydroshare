@@ -246,6 +246,9 @@ def _spatial_search_geometry(spatial_coverage: dict | None) -> dict | None:
             raise ValueError("GeoShape box must contain south, west, north, and east") from error
         if not all(math.isfinite(value) for value in (south, west, north, east)):
             raise ValueError("GeoShape box coordinates must be finite")
+        # The discovery adapter emits north/east/south/west; schema.org uses south/west/north/east.
+        if south > north:
+            south, west, north, east = north, east, south, west
         if not (-90 <= south < north <= 90) or not (
             -180 <= west <= 180 and -180 <= east <= 180 and west != east
         ):

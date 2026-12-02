@@ -11,6 +11,7 @@ from unittest_parametrize import ParametrizedTestCase, parametrize, param
 from hs_core.hydroshare_atlas_discovery_collection import (
     MongoDBClient, collect_file_to_catalog, delete_file_from_catalog, sync_resource_in_catalog
 )
+from hs_core.hydroshare_schemaorg_adapter import SpatialCoverageBox, SpatialCoveragePoint
 
 
 ZONES_CONFIG = {
@@ -161,13 +162,8 @@ class TestCollectFileToCatalog(ParametrizedTestCase):
         self.assertEqual(temporal["endDate"], datetime(2016, 3, 7, 12, 0, 0, tzinfo=timezone.utc))
 
     def test_spatial_point_is_normalized_for_search(self):
-        metadata = {
-            **SAMPLE_METADATA,
-            "spatialCoverage": {
-                "@type": "Place",
-                "geo": {"@type": "GeoCoordinates", "latitude": 40.5, "longitude": -111.2},
-            },
-        }
+        coverage = SpatialCoveragePoint(north=35.96, east=-83.92).to_dataset_spatial_coverage()
+        metadata = {**SAMPLE_METADATA, "spatialCoverage": coverage.model_dump(by_alias=True)}
         self.mock_s3.get_object.return_value = _make_s3_response(metadata)
 
         collect_file_to_catalog("bucket/res/.hsjsonld/dataset_metadata.json")
@@ -175,7 +171,7 @@ class TestCollectFileToCatalog(ParametrizedTestCase):
         _, indexed_metadata = self.mock_collection.find_one_and_replace.call_args[0]
         self.assertEqual(
             indexed_metadata["_spatialSearchGeometry"],
-            {"type": "Point", "coordinates": [-111.2, 40.5]},
+            {"type": "Point", "coordinates": [-83.92, 35.96]},
         )
 
     def test_spatial_box_is_normalized_to_geojson_polygon(self):
@@ -201,6 +197,26 @@ class TestCollectFileToCatalog(ParametrizedTestCase):
                     [-110, 41.5],
                     [-112, 41.5],
                     [-112, 40],
+                ]],
+            },
+        )
+
+    def test_adapter_spatial_box_is_normalized_for_search(self):
+        coverage = SpatialCoverageBox(
+            northlimit=36.7, eastlimit=-81.6, southlimit=35.0, westlimit=-90.4,
+        ).to_dataset_spatial_coverage()
+        metadata = {**SAMPLE_METADATA, "spatialCoverage": coverage.model_dump(by_alias=True)}
+        self.mock_s3.get_object.return_value = _make_s3_response(metadata)
+
+        collect_file_to_catalog("bucket/res/.hsjsonld/dataset_metadata.json")
+
+        _, indexed_metadata = self.mock_collection.find_one_and_replace.call_args[0]
+        self.assertEqual(
+            indexed_metadata["_spatialSearchGeometry"],
+            {
+                "type": "Polygon",
+                "coordinates": [[
+                    [-90.4, 35.0], [-81.6, 35.0], [-81.6, 36.7], [-90.4, 36.7], [-90.4, 35.0],
                 ]],
             },
         )
@@ -239,9 +255,10 @@ class TestCollectFileToCatalog(ParametrizedTestCase):
         }
         self.mock_s3.get_object.return_value = _make_s3_response(metadata)
 
-        with self.assertLogs("hs_core.hydroshare_atlas_discovery_collection", level="WARNING"):
+        with patch("hs_core.hydroshare_atlas_discovery_collection.logger.warning") as warning:
             collect_file_to_catalog("bucket/res/.hsjsonld/dataset_metadata.json")
 
+        warning.assert_called_once()
         _, indexed_metadata = self.mock_collection.find_one_and_replace.call_args[0]
         self.assertNotIn("_spatialSearchGeometry", indexed_metadata)
 

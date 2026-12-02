@@ -127,6 +127,10 @@ Schema.org points and boxes in their original format for result display, and add
 normalized `_spatialSearchGeometry` GeoJSON field for this query. The Atlas Search index
 maps that field as `geo` with `indexShapes` enabled.
 
+Normalization accepts both the discovery adapter's `north,east,south,west` box order and
+the Schema.org `south,west,north,east` order. Existing documents indexed without searchable
+geometry must be refreshed after deploying this normalization fix.
+
 After deploying a change to the index definition, rebuild the `fuzzy_search` index and
 refresh existing discovery documents with `python manage.py update_discovery_index --force`
 so they receive the normalized geometry field.
