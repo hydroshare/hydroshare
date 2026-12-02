@@ -127,6 +127,10 @@
         },
         "type": "document"
       },
+      "geospatialRelation": {
+        "type": "token",
+        "normalizer": "none"
+      },
       "keywords": [
         {
           "maxGrams": 10,

@@ -1,2 +1,14 @@
 @use 'theme';
 @use '@/assets/font/font.css';
+
+.v-chip.feature-filter-chip .v-chip__close {
+  order: -1;
+  flex-shrink: 0;
+  margin-inline-start: 0;
+  margin-inline-end: 6px;
+}
+
+.v-chip.feature-filter-chip .v-chip__content {
+  min-width: 0;
+  overflow: hidden;
+}

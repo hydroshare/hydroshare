@@ -13,6 +13,7 @@ declare module 'vue' {
   export interface GlobalComponents {
     AuthRedirect: typeof import('./components/account/auth-redirect.vue')['default']
     'Cd.footer': typeof import('./components/base/cd.footer.vue')['default']
+    'Cd.geoconnexFilter': typeof import('./components/search-results/cd.geoconnex-filter.vue')['default']
     'Cd.rangeInput': typeof import('./components/search-results/cd.range-input.vue')['default']
     'Cd.search': typeof import('./components/search/cd.search.vue')['default']
     'Cd.searchMap': typeof import('./components/search-results/cd.search-map.vue')['default']

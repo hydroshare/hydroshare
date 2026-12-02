@@ -2,6 +2,7 @@ import { Model } from "@vuex-orm/core";
 import { ENDPOINTS } from "@/constants";
 import { getQueryString } from "@/util";
 import { IResult, ISearchParams, ITypeaheadParams } from "@/types";
+import { Notifications } from "@cznethub/cznet-vue-core";
 
 export interface ISearchState {
   results: IResult[];
@@ -32,12 +33,13 @@ export default class Search extends Model {
    * @returns a boolean indicating if the query has more pages that can be fetched with `fetchMore` method
    */
   public static async search(params: ISearchParams) {
+    this.abortController.abort("[Search]: Searching...");
+    const controller = new AbortController();
+    this.abortController = controller;
     try {
-      this.abortController.abort("[Search]: Searching...");
-      this.abortController = new AbortController();
       const response: Response = await fetch(
         `${ENDPOINTS.search}?${getQueryString(params)}`,
-        { signal: this.abortController.signal },
+        { signal: controller.signal },
       );
 
       if (!response.ok) {
@@ -54,7 +56,16 @@ export default class Search extends Model {
       // If the number of items in this page equals the page size, then there could be more items in the next page.
       return incoming.length === params.pageSize;
     } catch (e) {
-      console.log(e);
+      if (controller.signal.aborted) {
+        return false;
+      }
+      console.error("Search failed", e);
+      this.clearResults();
+      Notifications.toast({
+        message: "Search failed. Check your filters and try again.",
+        type: "error",
+      });
+      return false;
     }
   }
 

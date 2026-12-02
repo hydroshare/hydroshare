@@ -1,7 +1,9 @@
 
 from datetime import datetime
 import math
+import re
 from typing import Optional
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.http import JsonResponse
@@ -18,6 +20,11 @@ from rest_framework.decorators import api_view
 from rest_framework import status as http_status
 
 from hs_core.hydroshare_atlas_discovery_collection import MongoDBClient
+
+
+_ABSOLUTE_URI = re.compile(
+    r"^[A-Za-z][A-Za-z0-9+.-]*:(?:[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=]|%[0-9A-Fa-f]{2})*$"
+)
 
 
 class SearchQuery(BaseModel):
@@ -42,6 +49,7 @@ class SearchQuery(BaseModel):
     fundingGrantName: Optional[str] = None
     fundingFunderName: Optional[str] = None
     creativeWorkStatus: Optional[list[str]] = []
+    geospatialRelation: list[str] = []
     spatialBounds: Optional[tuple[float, float, float, float]] = None
     pageNumber: int = 1
     pageSize: int = 20
@@ -72,6 +80,21 @@ class SearchQuery(BaseModel):
             # Filter out empty strings from list
             return [item.strip() for item in v if isinstance(item, str) and item.strip()]
         return []
+
+    @field_validator('geospatialRelation')
+    def validate_geospatial_relations(cls, values):
+        for value in values:
+            if not _ABSOLUTE_URI.fullmatch(value):
+                raise ValueError('geospatialRelation must be an absolute URI')
+            try:
+                parsed = urlsplit(value)
+                if parsed.netloc:
+                    parsed.port
+            except ValueError as error:
+                raise ValueError('geospatialRelation must be an absolute URI') from error
+            if parsed.scheme.lower() in ('http', 'https') and not parsed.hostname:
+                raise ValueError('geospatialRelation must be an absolute URI')
+        return list(dict.fromkeys(values))
 
     @field_validator('dataCoverageStart', 'dataCoverageEnd', 'publishedStart', 'publishedEnd', 'dateCreatedStart',
                      'dateCreatedEnd', 'dateModifiedStart', 'dateModifiedEnd')
@@ -164,6 +187,9 @@ class SearchQuery(BaseModel):
 
         filters.extend(date_filters)
         filters.append({'term': {'path': '@type', 'query': "ScientificDataset"}})
+
+        if self.geospatialRelation:
+            filters.append({'in': {'path': 'geospatialRelation', 'value': self.geospatialRelation}})
 
         if self.spatialBounds:
             west, south, east, north = self.spatialBounds
@@ -463,6 +489,7 @@ class SearchQuery(BaseModel):
             self.fundingGrantName,
             self.fundingFunderName,
             self.creativeWorkStatus,
+            self.geospatialRelation,
             self.spatialBounds,
         ])
 
@@ -522,6 +549,10 @@ def convert_objectid(obj):
                           type=openapi.TYPE_STRING),
         openapi.Parameter('creativeWorkStatus', openapi.IN_QUERY, description="Creative work status filter",
                           type=openapi.TYPE_ARRAY, items=openapi.Items(type=openapi.TYPE_STRING)),
+        openapi.Parameter('geospatialRelation', openapi.IN_QUERY,
+                          description="Repeat to match any explicitly associated geospatial feature URI",
+                          type=openapi.TYPE_ARRAY, items=openapi.Items(type=openapi.TYPE_STRING),
+                          collection_format='multi'),
         openapi.Parameter('spatialBounds', openapi.IN_QUERY,
                           description="Spatial rectangle bounds as west,south,east,north",
                           type=openapi.TYPE_STRING),
@@ -556,6 +587,7 @@ def search(request):
             fundingGrantName=request.GET.get('fundingGrantName', None),
             fundingFunderName=request.GET.get('fundingFunderName', None),
             creativeWorkStatus=request.GET.getlist('creativeWorkStatus'),
+            geospatialRelation=request.GET.getlist('geospatialRelation'),
             spatialBounds=request.GET.get('spatialBounds', None),
             pageNumber=int(request.GET.get('pageNumber', 1)),
             pageSize=int(request.GET.get('pageSize', 20)),

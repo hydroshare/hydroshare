@@ -1,8 +1,11 @@
 import unittest
+import json
+from unittest.mock import MagicMock
 from unittest_parametrize import ParametrizedTestCase, parametrize, param
 
 from hs_cloudnative_schemas.schema import base as schema
 from hs_core.hydroshare_schemaorg_adapter import HydroshareMetadataAdapter, Relation
+from hs_core.models import AbstractResource
 
 
 IS_PART_OF_VALUE = "The content of this resource is part of"
@@ -139,3 +142,24 @@ class TestToCatalogRecordRelationPartitioning(unittest.TestCase):
         self.assertEqual(len(dataset.isPartOf), 1)
         self.assertEqual(len(dataset.hasPart), 1)
         self.assertEqual(len(dataset.relation), 1)
+
+
+class TestDiscoveryGeospatialRelations(unittest.TestCase):
+    def test_user_metadata_exports_current_geospatial_relation_values(self):
+        resource = MagicMock()
+        resource.short_id = "resource-id"
+        resource.resource_type = "GenericResource"
+        resource.raccess.sharing_status = "public"
+        resource.view_count = 0
+        resource.metadata.get_json.return_value.model_dump_json.return_value = json.dumps(MINIMAL_METADATA)
+        written = []
+
+        def capture(path, _destination):
+            with open(path) as file:
+                written.append(json.load(file))
+
+        resource.get_s3_storage.return_value.saveFile.side_effect = capture
+        for values in (["https://geoconnex.us/ref/gages/123", "urn:example:feature"], []):
+            resource.metadata.geospatialrelations.values_list.return_value = values
+            AbstractResource.write_user_metadata_json_file(resource)
+            self.assertEqual(written[-1]["geospatialRelation"], values)

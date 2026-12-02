@@ -2384,6 +2384,7 @@ class AbstractResource(ResourcePermissionsMixin, ResourceS3Mixin):
         hs_json = HydroshareMetadataAdapter.to_catalog_record(hs_json).model_dump(
             exclude={'dateCreated', 'dateModified', 'datePublished'}, by_alias=True
         )
+        hs_json['geospatialRelation'] = list(self.metadata.geospatialrelations.values_list('value', flat=True))
         hs_json = json.dumps(hs_json, indent=2, default=str)
         with NamedTemporaryFile(mode='w+') as temp_file:
             temp_file.write(hs_json)

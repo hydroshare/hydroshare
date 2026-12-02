@@ -265,6 +265,20 @@
             <cd-spatial-filter-map
               :bounds="modelValue.spatialBounds.value || null"
               @update:bounds="onSpatialBoundsChange"
+              @update:viewport="viewportBounds = $event"
+            />
+          </v-expansion-panel-text>
+        </v-expansion-panel>
+
+        <v-expansion-panel tile>
+          <v-expansion-panel-title class="py-0 px-4" color="grey-lighten-4">
+            <div class="text-body-1">GeoConnex feature</div>
+          </v-expansion-panel-title>
+          <v-expansion-panel-text>
+            <cd-geoconnex-filter
+              :selected="modelValue.geospatialRelation.value || []"
+              :viewport-bounds="viewportBounds"
+              @update:selected="onGeospatialRelationsChange"
             />
           </v-expansion-panel-text>
         </v-expansion-panel>
@@ -295,11 +309,12 @@ import Search from "@/models/search.model";
 import { EnumHistoryTypes } from "@/types";
 import CdRangeInput from "./cd.range-input.vue";
 import CdSpatialFilterMap from "./cd.spatial-filter-map.vue";
+import CdGeoconnexFilter from "./cd.geoconnex-filter.vue";
 import { Filter } from "./filter";
 
 @Component({
   name: "cd-search-sidebar",
-  components: { CdSearch, CdRangeInput, CdSpatialFilterMap },
+  components: { CdSearch, CdRangeInput, CdSpatialFilterMap, CdGeoconnexFilter },
   emits: ["update:model-value"],
 })
 class CdSearchSidebar extends Vue {
@@ -309,6 +324,7 @@ class CdSearchSidebar extends Vue {
   sharingStatusIcons = sharingStatusIcons;
   contentTypeLabels = contentTypeLabels;
   enumHistoryTypes = EnumHistoryTypes;
+  viewportBounds: string | null = null;
 
   public get registeredFilters() {
     return Object.values(this.modelValue);
@@ -341,6 +357,13 @@ class CdSearchSidebar extends Vue {
     const filter = this.modelValue.spatialBounds;
     filter.value = bounds;
     filter.isEnabled = !!bounds;
+    this.$emit("update:model-value", this.modelValue);
+  }
+
+  public onGeospatialRelationsChange(uris: string[]) {
+    const filter = this.modelValue.geospatialRelation;
+    filter.value = uris;
+    filter.isEnabled = uris.length > 0;
     this.$emit("update:model-value", this.modelValue);
   }
 

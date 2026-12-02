@@ -31,6 +31,7 @@ Used for:
 - Date range constraints (`publishedStart`/`publishedEnd`, `dateCreatedStart`/`dateCreatedEnd`, etc.)
 - Temporal coverage range filters
 - Spatial coverage intersection filters (`spatialBounds`)
+- Explicit geospatial feature URI filters (`geospatialRelation`)
 - Restricting to `type = ScientificDataset`
 
 Because filter clauses are zero-cost for scoring, they are the right place for constraints
@@ -117,6 +118,26 @@ Exact value match with no analysis or tokenization. Used for `contentType` and
 
 Note: this is the Atlas Search `term` *operator*, not to be confused with the `term`
 *query parameter* in the search API, which is the free-text search input.
+
+### Geospatial relations
+
+The optional `geospatialRelation` parameter can be repeated to match any explicitly
+associated URI, exactly and case-sensitively. Combine it with other filters to narrow
+the results. Values must be absolute URIs; invalid values return HTTP 400. Resource
+metadata exports the relation values as `geospatialRelation`, and the Atlas Search
+index maps them as unnormalized tokens.
+
+Deploy the updated `fuzzy_search` index definition before using this filter. For an
+existing index, update its definition in Atlas or from `mongosh` (adjust the file
+path and database name for the deployment):
+
+```javascript
+const definition = JSON.parse(require("fs").readFileSync("/hs_discover/search_indexes/fuzzy_search.json", "utf8"));
+db.getSiblingDB("hydroshare").discovery.updateSearchIndex("fuzzy_search", definition);
+```
+
+Existing resource documents acquire the field when their metadata is regenerated and
+indexed. No backfill is performed as part of this change.
 
 ### Spatial bounds
 

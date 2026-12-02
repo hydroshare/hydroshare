@@ -66,6 +66,7 @@
           <div v-if="isSomeFilterActive" class="d-flex gap-1 mb-4 flex-wrap">
             <v-chip
               v-for="f of activeFilters"
+              :class="{ 'feature-filter-chip': f.name === 'geospatialRelation' }"
               color="primary"
               closable
               label
@@ -89,7 +90,7 @@
                     f.value
                       .map(
                         (opt: string) =>
-                          f.options?.find((fi) => fi.value === opt)?.label,
+                          f.options?.find((fi) => fi.value === opt)?.label || featureLabel(opt),
                       )
                       .join(", ")
                   }}</b
@@ -401,6 +402,7 @@ import { EnumFilterTypes, Filter } from "./filter";
 import { DataTableHeader } from "vuetify";
 import { Reactive } from "vue";
 import CdSearchSidebar from "./cd.search-sidebar.vue";
+import { featureLabel, resolveFeatureLabels } from "./geoconnex";
 
 interface SortOption {
   key: string;
@@ -614,7 +616,15 @@ class CdSearchResults extends Vue {
       type: EnumFilterTypes.STRING,
       icon: "mdi-map-marker-radius",
     }),
+    geospatialRelation: new Filter({
+      name: "geospatialRelation",
+      title: "GeoConnex feature",
+      urlLabel: EnumShortParams.GEOSPATIAL_RELATION,
+      type: EnumFilterTypes.SELECT_MULTIPLE,
+      icon: "mdi-map-marker",
+    }),
   };
+  featureLabel = featureLabel;
   contentTypeLogos = contentTypeLogos;
   sharingStatusIcons = sharingStatusIcons;
   sharingStatusOptions = sharingStatusOptions;
@@ -750,6 +760,9 @@ class CdSearchResults extends Vue {
 
   created() {
     this._loadRouteParams();
+    if (typeof window !== "undefined") {
+      resolveFeatureLabels(this.filter.geospatialRelation.value || []);
+    }
     this.sendRouteParams();
     this._onSearch();
   }
@@ -921,6 +934,9 @@ class CdSearchResults extends Vue {
   private _loadRouteParams() {
     this.searchQuery = this.$route.query[EnumShortParams.QUERY] as string;
     this.registeredFilters.forEach((f) => f.loadFromRoute(this.$route.query));
+    if (this.filter.geospatialRelation.value) {
+      this.filter.geospatialRelation.value = [...new Set<string>(this.filter.geospatialRelation.value)];
+    }
 
     if (
       this.$route.query.sortBy &&

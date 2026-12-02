@@ -16,6 +16,22 @@ describe('spatial filter drawing', () => {
     vi.restoreAllMocks()
   })
 
+  it('reports the viewport separately from the resource spatial filter', async () => {
+    const createMap = vi.spyOn(L, 'map')
+    const wrapper = mount(SpatialFilterMap, {
+      global: { stubs: { 'v-btn': { template: '<button><slot /></button>' } } },
+    })
+    wrappers.push(wrapper)
+    await wrapper.vm.$nextTick()
+    const map = createMap.mock.results[0].value
+    vi.spyOn(map, 'getBounds').mockReturnValue(L.latLngBounds([40, -112], [41, -110]))
+
+    map.fire('moveend')
+
+    expect(wrapper.emitted('update:viewport')?.at(-1)).toEqual(['-112,40,-110,41'])
+    expect(wrapper.emitted('update:bounds')).toBeUndefined()
+  })
+
   it('applies bounds after completing a rectangle, not while dragging', async () => {
     L.Browser.svg = true
     const createMap = vi.spyOn(L, 'map')

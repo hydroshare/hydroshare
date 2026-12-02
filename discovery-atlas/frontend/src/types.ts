@@ -59,6 +59,7 @@ export interface ISearchParams {
   keyword?: string;
   creativeWorkStatus?: string[];
   contentType?: string[];
+  geospatialRelation?: string[];
   paginationToken?: string;
 }
 
@@ -79,6 +80,7 @@ export enum EnumShortParams {
   PUBLICATION_YEAR = "py",
   DATA_COVERAGE = "dc",
   SPATIAL_BOUNDS = "sb",
+  GEOSPATIAL_RELATION = "gr",
 }
 
 export enum EnumHistoryTypes {

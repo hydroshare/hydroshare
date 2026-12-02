@@ -88,6 +88,13 @@ class TestSearchQuery(ParametrizedTestCase):
             },
         )
 
+    def test_geospatial_relations_match_exact_uris_with_or_semantics(self):
+        uris = ["https://geoconnex.us/ref/gages/123", "urn:example:feature", "file:///data/feature"]
+        query = SearchQuery(geospatialRelation=[*uris, uris[0]], paginationToken=None)
+
+        self.assertIn({"in": {"path": "geospatialRelation", "value": uris}}, query._filters)
+        self.assertTrue(query.has_filters)
+
     def test_stages_with_multiple_query_params(self):
         term = "floodplain"
         keyword = "water velocity"
@@ -427,6 +434,36 @@ class TestSearchQuery(ParametrizedTestCase):
 
 
 class TestSearchEndpointUnit(SimpleTestCase):
+
+    @patch("hs_rest_api.discovery_atlas.MongoDBClient.get_discovery_collection")
+    def test_geospatial_relations_are_repeated_query_parameters(self, mock_collection):
+        mock_collection.return_value.aggregate.return_value.to_list.return_value = []
+        uris = ["https://geoconnex.us/ref/gages/123", "urn:example:feature"]
+        request = APIRequestFactory().get("/discovery-atlas/search", {"geospatialRelation": uris})
+
+        response = discovery_atlas_search(request)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        filters = mock_collection.return_value.aggregate.call_args.args[0][0]["$search"]["compound"]["filter"]
+        self.assertIn({"in": {"path": "geospatialRelation", "value": uris}}, filters)
+
+    @patch("hs_rest_api.discovery_atlas.MongoDBClient.get_discovery_collection")
+    def test_invalid_geospatial_relation_rejects_whole_request(self, mock_collection):
+        request = APIRequestFactory().get(
+            "/discovery-atlas/search", {"geospatialRelation": ["urn:example:valid", "not a uri"]}
+        )
+
+        response = discovery_atlas_search(request)
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("geospatialRelation must be an absolute URI", json.loads(response.content)["detail"])
+        mock_collection.assert_not_called()
+
+    def test_invalid_geospatial_relation_uri_forms(self):
+        for uri in ("", "https://", "https:example.com", "https:///example.com",
+                    "https://:80/path", "https://example.com:bad", "urn:bad%zz"):
+            with self.subTest(uri=uri), self.assertRaises(ValidationError):
+                SearchQuery(geospatialRelation=[uri], paginationToken=None)
 
     @patch("hs_rest_api.discovery_atlas.MongoDBClient.get_discovery_collection")
     def test_search_endpoint(self, mock_get_discovery_collection):

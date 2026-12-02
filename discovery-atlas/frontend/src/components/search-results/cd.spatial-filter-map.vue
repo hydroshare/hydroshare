@@ -4,7 +4,7 @@ import { Component, Prop, toNative, Vue, Watch } from 'vue-facing-decorator'
 
 @Component({
   name: 'cd-spatial-filter-map',
-  emits: ['update:bounds'],
+  emits: ['update:bounds', 'update:viewport'],
 })
 class CdSpatialFilterMap extends Vue {
   @Prop({ default: null }) bounds!: string | null
@@ -54,7 +54,21 @@ class CdSpatialFilterMap extends Vue {
 
     this.selectionLayer.addTo(this.map)
     this.map.on('mousedown', this.onMapMouseDown, this)
+    this.map.on('moveend', this.emitViewport, this)
     this.drawSelectedBounds()
+    this.emitViewport()
+  }
+
+  protected emitViewport() {
+    if (!this.map)
+      return
+    const bounds = this.map.getBounds()
+    const west = Math.max(-180, bounds.getWest())
+    const south = Math.max(-90, bounds.getSouth())
+    const east = Math.min(180, bounds.getEast())
+    const north = Math.min(90, bounds.getNorth())
+    if (west < east && south < north)
+      this.$emit('update:viewport', `${west},${south},${east},${north}`)
   }
 
   beginDrawing() {
