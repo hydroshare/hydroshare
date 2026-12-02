@@ -160,6 +160,10 @@
           }
         },
         "type": "document"
+      },
+      "_spatialSearchGeometry": {
+        "indexShapes": true,
+        "type": "geo"
       }
     }
   },

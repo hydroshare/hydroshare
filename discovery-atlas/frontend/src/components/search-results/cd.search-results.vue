@@ -607,6 +607,13 @@ class CdSearchResults extends Vue {
       type: EnumFilterTypes.STRING,
       icon: "mdi-domain",
     }),
+    spatialBounds: new Filter({
+      name: "spatialBounds",
+      title: "Spatial coverage",
+      urlLabel: EnumShortParams.SPATIAL_BOUNDS,
+      type: EnumFilterTypes.STRING,
+      icon: "mdi-map-marker-radius",
+    }),
   };
   contentTypeLogos = contentTypeLogos;
   sharingStatusIcons = sharingStatusIcons;

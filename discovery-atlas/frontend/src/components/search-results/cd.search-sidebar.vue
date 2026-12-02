@@ -254,6 +254,20 @@
             />
           </v-expansion-panel-text>
         </v-expansion-panel>
+
+        <!-- SPATIAL COVERAGE -->
+        <v-expansion-panel tile key="4">
+          <v-expansion-panel-title class="py-0 px-4" color="grey-lighten-4">
+            <div class="text-body-1">Spatial coverage</div>
+          </v-expansion-panel-title>
+
+          <v-expansion-panel-text>
+            <cd-spatial-filter-map
+              :bounds="modelValue.spatialBounds.value || null"
+              @update:bounds="onSpatialBoundsChange"
+            />
+          </v-expansion-panel-text>
+        </v-expansion-panel>
       </v-expansion-panels>
 
       <v-btn
@@ -280,11 +294,12 @@ import SearchResults from "@/models/search-results.model";
 import Search from "@/models/search.model";
 import { EnumHistoryTypes } from "@/types";
 import CdRangeInput from "./cd.range-input.vue";
+import CdSpatialFilterMap from "./cd.spatial-filter-map.vue";
 import { Filter } from "./filter";
 
 @Component({
   name: "cd-search-sidebar",
-  components: { CdSearch, CdRangeInput },
+  components: { CdSearch, CdRangeInput, CdSpatialFilterMap },
   emits: ["update:model-value"],
 })
 class CdSearchSidebar extends Vue {
@@ -319,6 +334,13 @@ class CdSearchSidebar extends Vue {
 
   public onFilterControlChange(filter: Filter) {
     filter.isEnabled = true;
+    this.$emit("update:model-value", this.modelValue);
+  }
+
+  public onSpatialBoundsChange(bounds: string | null) {
+    const filter = this.modelValue.spatialBounds;
+    filter.value = bounds;
+    filter.isEnabled = !!bounds;
     this.$emit("update:model-value", this.modelValue);
   }
 

@@ -39,6 +39,21 @@ class TestSearchQuery(ParametrizedTestCase):
                 "pageSize must be greater than 0",
                 id="invalid_page_size",
             ),
+            param(
+                {"paginationToken": None, "spatialBounds": "-112,41,-110,40"},
+                "spatialBounds south/north must be within -90 to 90 and south must be less than north",
+                id="invalid_spatial_bounds_order",
+            ),
+            param(
+                {"paginationToken": None, "spatialBounds": "-181,40,-110,41"},
+                "spatialBounds west/east must be within -180 to 180 and west must be less than east",
+                id="invalid_spatial_bounds_longitude",
+            ),
+            param(
+                {"paginationToken": None, "spatialBounds": "-112,40,-110"},
+                "spatialBounds must contain west,south,east,north",
+                id="invalid_spatial_bounds_count",
+            ),
         ],
     )
     def test_invalid_query_params(self, query_params, expected_error):
@@ -46,6 +61,32 @@ class TestSearchQuery(ParametrizedTestCase):
             SearchQuery(**query_params)
 
         self.assertIn(expected_error, str(context.exception))
+
+    def test_spatial_bounds_add_intersection_filter(self):
+        search_query = SearchQuery(
+            spatialBounds="-112,40,-110,41.5",
+            paginationToken=None,
+        )
+
+        self.assertEqual(
+            search_query._filters[-1],
+            {
+                "geoShape": {
+                    "path": "_spatialSearchGeometry",
+                    "relation": "intersects",
+                    "geometry": {
+                        "type": "Polygon",
+                        "coordinates": [[
+                            [-112, 40],
+                            [-110, 40],
+                            [-110, 41.5],
+                            [-112, 41.5],
+                            [-112, 40],
+                        ]],
+                    },
+                },
+            },
+        )
 
     def test_stages_with_multiple_query_params(self):
         term = "floodplain"
@@ -433,6 +474,7 @@ class TestSearchEndpointUnit(SimpleTestCase):
                     "from": "discovery",
                     "localField": "_id",
                     "foreignField": "_id",
+                    "pipeline": [{"$project": {"_spatialSearchGeometry": 0}}],
                     "as": "document",
                 }
             },
@@ -451,3 +493,19 @@ class TestSearchEndpointUnit(SimpleTestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("dateCreatedStart is not a valid year", json.loads(response.content.decode())["detail"])
         mock_get_discovery_collection.assert_not_called()
+
+    @patch("hs_rest_api.discovery_atlas.MongoDBClient.get_discovery_collection")
+    def test_search_endpoint_passes_spatial_bounds_to_search(self, mock_get_discovery_collection):
+        request_factory = APIRequestFactory()
+        request = request_factory.get(
+            "/discovery-atlas/search",
+            {"spatialBounds": "-112,40,-110,41.5"},
+        )
+
+        response = discovery_atlas_search(request)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        search_filter = mock_get_discovery_collection.return_value.aggregate.call_args.args[0][0][
+            "$search"
+        ]["compound"]["filter"]
+        self.assertEqual(search_filter[-1]["geoShape"]["relation"], "intersects")

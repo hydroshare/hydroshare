@@ -30,6 +30,7 @@ Used for:
 - Excluding aggregation-type documents (those with no `dateCreated`)
 - Date range constraints (`publishedStart`/`publishedEnd`, `dateCreatedStart`/`dateCreatedEnd`, etc.)
 - Temporal coverage range filters
+- Spatial coverage intersection filters (`spatialBounds`)
 - Restricting to `type = ScientificDataset`
 
 Because filter clauses are zero-cost for scoring, they are the right place for constraints
@@ -116,6 +117,19 @@ Exact value match with no analysis or tokenization. Used for `contentType` and
 
 Note: this is the Atlas Search `term` *operator*, not to be confused with the `term`
 *query parameter* in the search API, which is the free-text search input.
+
+### Spatial bounds
+
+The optional `spatialBounds` query parameter is a comma-separated rectangle in
+`west,south,east,north` order, using longitude/latitude degrees. It matches resources
+whose spatial coverage intersects the rectangle. The discovery collection stores
+Schema.org points and boxes in their original format for result display, and adds a
+normalized `_spatialSearchGeometry` GeoJSON field for this query. The Atlas Search index
+maps that field as `geo` with `indexShapes` enabled.
+
+After deploying a change to the index definition, rebuild the `fuzzy_search` index and
+refresh existing discovery documents with `python manage.py update_discovery_index --force`
+so they receive the normalized geometry field.
 
 ---
 

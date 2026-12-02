@@ -19,6 +19,7 @@ declare module 'vue' {
     'Cd.searchResults': typeof import('./components/search-results/cd.search-results.vue')['default']
     'Cd.searchSidebar': typeof import('./components/search-results/cd.search-sidebar.vue')['default']
     'Cd.spatialCoverageMap': typeof import('./components/search-results/cd.spatial-coverage-map.vue')['default']
+    'Cd.spatialFilterMap': typeof import('./components/search-results/cd.spatial-filter-map.vue')['default']
     'Cz.login': typeof import('./components/account/cz.login.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']

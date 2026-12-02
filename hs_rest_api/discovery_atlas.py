@@ -1,5 +1,6 @@
 
 from datetime import datetime
+import math
 from typing import Optional
 
 from django.conf import settings
@@ -41,6 +42,7 @@ class SearchQuery(BaseModel):
     fundingGrantName: Optional[str] = None
     fundingFunderName: Optional[str] = None
     creativeWorkStatus: Optional[list[str]] = []
+    spatialBounds: Optional[tuple[float, float, float, float]] = None
     pageNumber: int = 1
     pageSize: int = 20
     paginationToken: Optional[str]
@@ -83,6 +85,26 @@ class SearchQuery(BaseModel):
 
         return v
 
+    @field_validator('spatialBounds', mode='before')
+    def parse_spatial_bounds(cls, v):
+        if v is None or v == '':
+            return None
+        if isinstance(v, str):
+            values = v.split(',')
+        elif isinstance(v, (list, tuple)):
+            values = v
+        else:
+            raise ValueError('spatialBounds must contain west,south,east,north')
+        if len(values) != 4:
+            raise ValueError('spatialBounds must contain west,south,east,north')
+        try:
+            bounds = tuple(float(value) for value in values)
+        except (TypeError, ValueError) as error:
+            raise ValueError('spatialBounds must contain west,south,east,north') from error
+        if not all(math.isfinite(value) for value in bounds):
+            raise ValueError('spatialBounds coordinates must be finite numbers')
+        return bounds
+
     @model_validator(mode='after')
     def validate_date_range(self):
         if self.dataCoverageStart and self.dataCoverageEnd and self.dataCoverageEnd < self.dataCoverageStart:
@@ -93,6 +115,13 @@ class SearchQuery(BaseModel):
             raise ValueError('dateCreatedEnd must be greater or equal to dateCreatedStart')
         if self.dateModifiedStart and self.dateModifiedEnd and self.dateModifiedEnd < self.dateModifiedStart:
             raise ValueError('dateModifiedEnd must be greater or equal to dateModifiedStart')
+        if self.spatialBounds:
+            west, south, east, north = self.spatialBounds
+            if not -180 <= west < east <= 180:
+                raise ValueError('spatialBounds west/east must be within -180 to 180 and west must be less than east')
+            if not -90 <= south < north <= 90:
+                raise ValueError('spatialBounds south/north must be within -90 to 90 and south must be less than north')
+        return self
 
     @field_validator('pageNumber', 'pageSize')
     def validate_page(cls, v, info: ValidationInfo):
@@ -135,6 +164,25 @@ class SearchQuery(BaseModel):
 
         filters.extend(date_filters)
         filters.append({'term': {'path': '@type', 'query': "ScientificDataset"}})
+
+        if self.spatialBounds:
+            west, south, east, north = self.spatialBounds
+            filters.append({
+                'geoShape': {
+                    'path': '_spatialSearchGeometry',
+                    'relation': 'intersects',
+                    'geometry': {
+                        'type': 'Polygon',
+                        'coordinates': [[
+                            [west, south],
+                            [east, south],
+                            [east, north],
+                            [west, north],
+                            [west, south],
+                        ]],
+                    },
+                },
+            })
 
         return filters
 
@@ -414,7 +462,8 @@ class SearchQuery(BaseModel):
             self.associatedMediaName,
             self.fundingGrantName,
             self.fundingFunderName,
-            self.creativeWorkStatus
+            self.creativeWorkStatus,
+            self.spatialBounds,
         ])
 
 
@@ -473,6 +522,9 @@ def convert_objectid(obj):
                           type=openapi.TYPE_STRING),
         openapi.Parameter('creativeWorkStatus', openapi.IN_QUERY, description="Creative work status filter",
                           type=openapi.TYPE_ARRAY, items=openapi.Items(type=openapi.TYPE_STRING)),
+        openapi.Parameter('spatialBounds', openapi.IN_QUERY,
+                          description="Spatial rectangle bounds as west,south,east,north",
+                          type=openapi.TYPE_STRING),
         openapi.Parameter('pageNumber', openapi.IN_QUERY, description="Page number", type=openapi.TYPE_INTEGER),
         openapi.Parameter('pageSize', openapi.IN_QUERY, description="Page size", type=openapi.TYPE_INTEGER),
         openapi.Parameter('paginationToken', openapi.IN_QUERY, description="Pagination token from previous response",
@@ -504,6 +556,7 @@ def search(request):
             fundingGrantName=request.GET.get('fundingGrantName', None),
             fundingFunderName=request.GET.get('fundingFunderName', None),
             creativeWorkStatus=request.GET.getlist('creativeWorkStatus'),
+            spatialBounds=request.GET.get('spatialBounds', None),
             pageNumber=int(request.GET.get('pageNumber', 1)),
             pageSize=int(request.GET.get('pageSize', 20)),
             paginationToken=request.GET.get('paginationToken', None)
@@ -516,7 +569,11 @@ def search(request):
     stages.append({"$limit": search_query.pageSize})
     stages.append({
         "$lookup": {
-            "from": "discovery", "localField": "_id", "foreignField": "_id", "as": "document"
+            "from": "discovery",
+            "localField": "_id",
+            "foreignField": "_id",
+            "pipeline": [{"$project": {"_spatialSearchGeometry": 0}}],
+            "as": "document",
         }
     })
     result = MongoDBClient.get_discovery_collection().aggregate(stages).to_list(None)

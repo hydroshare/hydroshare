@@ -2,6 +2,7 @@ import datetime
 import functools
 import json
 import logging
+import math
 from urllib.parse import urlparse
 
 import boto3
@@ -175,6 +176,14 @@ def collect_file_to_catalog(filepath: str):
 def _index_metadata(object_key: str, metadata_json: dict):
     resource_id = object_key.split('/', 1)[0]
     metadata_json['_s3_filepath'] = object_key
+    try:
+        spatial_geometry = _spatial_search_geometry(metadata_json.get("spatialCoverage"))
+    except ValueError as error:
+        logger.warning("Ignoring invalid spatial coverage for %s: %s", object_key, error)
+        spatial_geometry = None
+    if spatial_geometry:
+        metadata_json["_spatialSearchGeometry"] = spatial_geometry
+
     metadata_json['first_creator'] = (
         metadata_json['creator'][0]
         if 'creator' in metadata_json and metadata_json['creator']
@@ -206,6 +215,63 @@ def _index_metadata(object_key: str, metadata_json: dict):
         upsert=True
     )
     logger.info(f"Indexed resource {resource_id} in discovery collection")
+
+
+def _spatial_search_geometry(spatial_coverage: dict | None) -> dict | None:
+    """Convert Schema.org point/box coverage to GeoJSON for Atlas Search."""
+    if not isinstance(spatial_coverage, dict):
+        return None
+
+    geo = spatial_coverage.get("geo")
+    if not isinstance(geo, dict):
+        return None
+
+    geo_type = geo.get("@type")
+    if geo_type == "GeoCoordinates":
+        try:
+            latitude = float(geo["latitude"])
+            longitude = float(geo["longitude"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError("GeoCoordinates must include numeric latitude and longitude") from error
+        if not math.isfinite(latitude) or not math.isfinite(longitude):
+            raise ValueError("GeoCoordinates must be finite")
+        if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
+            raise ValueError("GeoCoordinates are outside valid latitude/longitude ranges")
+        return {"type": "Point", "coordinates": [longitude, latitude]}
+
+    if geo_type == "GeoShape":
+        try:
+            south, west, north, east = (float(value) for value in geo["box"].split())
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError("GeoShape box must contain south, west, north, and east") from error
+        if not all(math.isfinite(value) for value in (south, west, north, east)):
+            raise ValueError("GeoShape box coordinates must be finite")
+        if not (-90 <= south < north <= 90) or not (
+            -180 <= west <= 180 and -180 <= east <= 180 and west != east
+        ):
+            raise ValueError("GeoShape box coordinates are outside valid ranges or have no area")
+
+        def polygon_coordinates(polygon_west: float, polygon_east: float) -> list:
+            return [[
+                [polygon_west, south],
+                [polygon_east, south],
+                [polygon_east, north],
+                [polygon_west, north],
+                [polygon_west, south],
+            ]]
+
+        if west < east:
+            return {"type": "Polygon", "coordinates": polygon_coordinates(west, east)}
+
+        return {
+            "type": "MultiPolygon",
+            "coordinates": [
+                polygon_coordinates(west, 180),
+                polygon_coordinates(-180, east),
+            ],
+        }
+
+    raise ValueError(f"Unsupported geo type: {geo_type!r}")
 
 
 def delete_file_from_catalog(filepath: str):

@@ -52,6 +52,7 @@ export interface ISearchParams {
   dateCreatedEnd?: number;
   dataCoverageStart?: number;
   dataCoverageEnd?: number;
+  spatialBounds?: string;
   creatorName?: string;
   // ownerName?: string;
   fundingFunderName?: string;
@@ -77,6 +78,7 @@ export enum EnumShortParams {
   CREATION_DATE = "cd",
   PUBLICATION_YEAR = "py",
   DATA_COVERAGE = "dc",
+  SPATIAL_BOUNDS = "sb",
 }
 
 export enum EnumHistoryTypes {

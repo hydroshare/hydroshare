@@ -99,6 +99,7 @@ class TestCollectFileToCatalog(ParametrizedTestCase):
         self.assertEqual(replacement_metadata["_s3_filepath"], expected_key)
         self.assertEqual(replacement_metadata["first_creator"]["name"], metadata["creator"][0]["name"])
         self.assertEqual(replacement_metadata["dateCreated"], datetime.fromisoformat(metadata["dateCreated"]))
+        self.assertNotIn("_spatialSearchGeometry", replacement_metadata)
 
     @parametrize(
         "creator_field,expected_first_creator",
@@ -158,6 +159,91 @@ class TestCollectFileToCatalog(ParametrizedTestCase):
         temporal = replacement_metadata["temporalCoverage"]
         self.assertEqual(temporal["startDate"], datetime(2016, 3, 6))
         self.assertEqual(temporal["endDate"], datetime(2016, 3, 7, 12, 0, 0, tzinfo=timezone.utc))
+
+    def test_spatial_point_is_normalized_for_search(self):
+        metadata = {
+            **SAMPLE_METADATA,
+            "spatialCoverage": {
+                "@type": "Place",
+                "geo": {"@type": "GeoCoordinates", "latitude": 40.5, "longitude": -111.2},
+            },
+        }
+        self.mock_s3.get_object.return_value = _make_s3_response(metadata)
+
+        collect_file_to_catalog("bucket/res/.hsjsonld/dataset_metadata.json")
+
+        _, indexed_metadata = self.mock_collection.find_one_and_replace.call_args[0]
+        self.assertEqual(
+            indexed_metadata["_spatialSearchGeometry"],
+            {"type": "Point", "coordinates": [-111.2, 40.5]},
+        )
+
+    def test_spatial_box_is_normalized_to_geojson_polygon(self):
+        metadata = {
+            **SAMPLE_METADATA,
+            "spatialCoverage": {
+                "@type": "Place",
+                "geo": {"@type": "GeoShape", "box": "40 -112 41.5 -110"},
+            },
+        }
+        self.mock_s3.get_object.return_value = _make_s3_response(metadata)
+
+        collect_file_to_catalog("bucket/res/.hsjsonld/dataset_metadata.json")
+
+        _, indexed_metadata = self.mock_collection.find_one_and_replace.call_args[0]
+        self.assertEqual(
+            indexed_metadata["_spatialSearchGeometry"],
+            {
+                "type": "Polygon",
+                "coordinates": [[
+                    [-112, 40],
+                    [-110, 40],
+                    [-110, 41.5],
+                    [-112, 41.5],
+                    [-112, 40],
+                ]],
+            },
+        )
+
+    def test_spatial_box_crossing_antimeridian_is_normalized_to_multipolygon(self):
+        metadata = {
+            **SAMPLE_METADATA,
+            "spatialCoverage": {
+                "@type": "Place",
+                "geo": {"@type": "GeoShape", "box": "10 170 20 -170"},
+            },
+        }
+        self.mock_s3.get_object.return_value = _make_s3_response(metadata)
+
+        collect_file_to_catalog("bucket/res/.hsjsonld/dataset_metadata.json")
+
+        _, indexed_metadata = self.mock_collection.find_one_and_replace.call_args[0]
+        self.assertEqual(
+            indexed_metadata["_spatialSearchGeometry"],
+            {
+                "type": "MultiPolygon",
+                "coordinates": [
+                    [[[170, 10], [180, 10], [180, 20], [170, 20], [170, 10]]],
+                    [[[-180, 10], [-170, 10], [-170, 20], [-180, 20], [-180, 10]]],
+                ],
+            },
+        )
+
+    def test_invalid_spatial_coverage_is_logged_and_not_searchable(self):
+        metadata = {
+            **SAMPLE_METADATA,
+            "spatialCoverage": {
+                "@type": "Place",
+                "geo": {"@type": "GeoShape", "box": "40 -112 invalid -110"},
+            },
+        }
+        self.mock_s3.get_object.return_value = _make_s3_response(metadata)
+
+        with self.assertLogs("hs_core.hydroshare_atlas_discovery_collection", level="WARNING"):
+            collect_file_to_catalog("bucket/res/.hsjsonld/dataset_metadata.json")
+
+        _, indexed_metadata = self.mock_collection.find_one_and_replace.call_args[0]
+        self.assertNotIn("_spatialSearchGeometry", indexed_metadata)
 
 
 class TestSyncResourceInCatalog(ParametrizedTestCase):
