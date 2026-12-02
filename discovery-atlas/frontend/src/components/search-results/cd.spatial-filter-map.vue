@@ -4,6 +4,7 @@ import { Component, Prop, toNative, Vue, Watch } from 'vue-facing-decorator'
 
 @Component({
   name: 'cd-spatial-filter-map',
+  emits: ['update:bounds'],
 })
 class CdSpatialFilterMap extends Vue {
   @Prop({ default: null }) bounds!: string | null
@@ -18,7 +19,7 @@ class CdSpatialFilterMap extends Vue {
   }
 
   updated() {
-    this.map?.invalidateSize()
+    this.map?.invalidateSize({ pan: false })
   }
 
   beforeUnmount() {
@@ -52,7 +53,7 @@ class CdSpatialFilterMap extends Vue {
     }).addTo(this.map)
 
     this.selectionLayer.addTo(this.map)
-    this.map.on('mousedown', this.onMapMouseDown)
+    this.map.on('mousedown', this.onMapMouseDown, this)
     this.drawSelectedBounds()
   }
 
@@ -63,6 +64,8 @@ class CdSpatialFilterMap extends Vue {
   }
 
   cancelDrawing() {
+    this.map?.off('mousemove', this.onMapMouseMove, this)
+    this.map?.off('mouseup', this.onMapMouseUp, this)
     this.isDrawing = false
     this.startPoint = undefined
     this.previewRectangle = undefined
@@ -77,18 +80,18 @@ class CdSpatialFilterMap extends Vue {
     this.$emit('update:bounds', null)
   }
 
-  protected onMapMouseDown = (event: L.LeafletMouseEvent) => {
+  protected onMapMouseDown(event: L.LeafletMouseEvent) {
     if (!this.isDrawing)
       return
 
     event.originalEvent.preventDefault()
     this.startPoint = event.latlng
     this.map?.dragging.disable()
-    this.map?.on('mousemove', this.onMapMouseMove)
-    this.map?.once('mouseup', this.onMapMouseUp)
+    this.map?.on('mousemove', this.onMapMouseMove, this)
+    this.map?.once('mouseup', this.onMapMouseUp, this)
   }
 
-  protected onMapMouseMove = (event: L.LeafletMouseEvent) => {
+  protected onMapMouseMove(event: L.LeafletMouseEvent) {
     if (!this.startPoint || !this.selectionLayer)
       return
 
@@ -106,7 +109,7 @@ class CdSpatialFilterMap extends Vue {
     }
   }
 
-  protected onMapMouseUp = (event: L.LeafletMouseEvent) => {
+  protected onMapMouseUp(event: L.LeafletMouseEvent) {
     if (!this.startPoint)
       return
 
@@ -116,7 +119,7 @@ class CdSpatialFilterMap extends Vue {
     const east = rectangleBounds.getEast()
     const north = rectangleBounds.getNorth()
 
-    this.map?.off('mousemove', this.onMapMouseMove)
+    this.map?.off('mousemove', this.onMapMouseMove, this)
     this.map?.dragging.enable()
     this.isDrawing = false
     this.startPoint = undefined
@@ -165,7 +168,7 @@ class CdSpatialFilterMap extends Vue {
         },
       ),
     )
-    this.map.fitBounds(this.selectionLayer.getBounds(), { maxZoom: 8 })
+    this.map.fitBounds(this.selectionLayer.getBounds(), { maxZoom: 8, animate: false })
   }
 }
 
