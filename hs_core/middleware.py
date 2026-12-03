@@ -31,3 +31,22 @@ class HSClientMiddleware(MiddlewareMixin):
                     Please upgrade hsclient to version {min_version_string} or later'
                 response.content = message
         return response
+
+
+class RobotsNoIndexMiddleware(MiddlewareMixin):
+    """Keep HTML pages out of search indexes when enabled by deployment config."""
+
+    EXCLUDED_PATH_PREFIXES = ("/hsapi/", "/hsapi2/", "/django_s3/")
+
+    def process_response(self, request, response):
+        if not settings.ROBOTS_NOINDEX_HTML:
+            return response
+
+        if request.path.startswith(self.EXCLUDED_PATH_PREFIXES):
+            return response
+
+        content_type = response.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if content_type == "text/html":
+            response["X-Robots-Tag"] = "noindex"
+
+        return response

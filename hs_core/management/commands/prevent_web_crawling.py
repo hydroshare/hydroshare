@@ -1,16 +1,17 @@
 # -*- coding: utf-8 -*-
 
 """
-Prevent web-crawlers from indexing the site
+Prevent web-crawlers from crawling development sites via robots.txt
 """
 
 from django.core.management.base import BaseCommand
 from django.contrib.sites.models import Site
+from django.conf import settings
 from robots.models import Url, Rule
 
 
 class Command(BaseCommand):
-    help = "Prevent web-crawlers from indexing the site. This command is intended to be run after dev deployments."
+    help = "Disallow crawling on development sites unless HTML noindex headers are enabled."
 
     def add_arguments(self, parser):
 
@@ -18,6 +19,15 @@ class Command(BaseCommand):
         parser.add_argument('disallowed_urls', nargs='*', type=str)
 
     def handle(self, *args, **options):
+        if settings.ROBOTS_NOINDEX_HTML:
+            root_urls = Url.objects.filter(pattern="/")
+            rules = Rule.objects.filter(
+                sites__in=Site.objects.all(), disallowed__in=root_urls
+            ).distinct()
+            for rule in rules:
+                rule.disallowed.remove(*root_urls)
+            return
+
         # django-robots model definitions:
         # https://github.com/jazzband/django-robots/blob/5.0/src/robots/models.py
         r = Rule()
