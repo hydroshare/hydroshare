@@ -6,7 +6,7 @@ var sourcePaths = {path: null, selected:[]};
 var pathLog = [];
 var pathLogIndex = 0;
 var isDragging = false;
-var isDownloadZipped = false;
+var onLicenseAgreed = null;
 var currentAggregations = [];
 var removeCitationIntent = false;
 
@@ -375,8 +375,10 @@ function updateSelectionMenuContext() {
             uiActionStates.setFileSetFileType.disabled = true;
             uiActionStates.setFileSetFileType.fileMenu.hidden = true;
 
-            uiActionStates.preview.disabled = true;
-            uiActionStates.preview.fileMenu.hidden = true;
+            if (!HSFilePreview.findRenderer(fileName)) {
+                uiActionStates.preview.disabled = true;
+                uiActionStates.preview.fileMenu.hidden = true;
+            }
 
             if (!fileName.toUpperCase().endsWith(".ZIP")) {
                 uiActionStates.unzip.disabled = true;
@@ -1522,16 +1524,9 @@ function onOpenFile() {
         $('#redirect-referenced-url-dialog').modal('show');
     }
     else {
-        // Check for download agreement
-        if ($("#hs-file-browser").attr("data-agreement") == "true") {
-            // Proceed to download through confirmation agreement
-            isDownloadZipped = false;
-            $("#license-agree-dialog-file").modal('show');
-        }
-        else {
-            // Direct download
+        withLicenseAgreement(function () {
             startDownload();
-        }
+        });
     }
 }
 
@@ -1547,6 +1542,17 @@ function isVirtualFolder(item) {
 function isSingleFileAggregation(item) {
     item = $(item);
     return item.find(".fb-logical-file-type").attr("data-logical-file-type") === "GenericLogicalFile";
+}
+
+// Runs the action right away, or once the user accepts the resource license agreement
+function withLicenseAgreement(action, confirmLabel) {
+    if ($("#hs-file-browser").attr("data-agreement") !== "true") {
+        action();
+        return;
+    }
+    onLicenseAgreed = action;
+    $("#download-file-btn").text(confirmLabel || "Download");
+    $("#license-agree-dialog-file").modal('show');
 }
 
 function previewData() {
@@ -2546,34 +2552,42 @@ $(document).ready(function () {
 
     // Preview data
     $("[data-fb-action='preview']").click(function () {
-        previewData();
+        const selected = $("#fb-files-container li.ui-selected");
+        if (selected.hasClass("fb-folder")) {
+            previewData();
+            return;
+        }
+        const file = {
+            name: selected.children(".fb-file-name").text(),
+            url: selected.attr("data-url"),
+            size: parseInt(selected.children(".fb-file-size").attr("data-file-size"), 10),
+            download: function () {
+                startDownload();
+            }
+        };
+        withLicenseAgreement(function () {
+            HSFilePreview.open(file);
+        }, "Preview");
     });
 
     // Download method
     $("[data-fb-action='download']").click(function () {
-        if ($("#hs-file-browser").attr("data-agreement") === "true") {
-            isDownloadZipped = false;
-            $("#license-agree-dialog-file").modal('show');
-            return;
-        }
-
-        startDownload();
+        withLicenseAgreement(function () {
+            startDownload();
+        });
     });
 
     // Download zipped method
     $("[data-fb-action='downloadZipped']").click(function () {
-        if ($("#hs-file-browser").attr("data-agreement") === "true") {
-            isDownloadZipped = true;
-            $("#license-agree-dialog-file").modal('show');
-            return;
-        }
-
-        startDownload(true);
+        withLicenseAgreement(function () {
+            startDownload(true);
+        });
     });
 
     $("#download-file-btn").click(function() {
-        $("#license-agree-dialog-file").modal('hide');
-        startDownload(isDownloadZipped);
+        const action = onLicenseAgreed;
+        onLicenseAgreed = null;
+        $("#license-agree-dialog-file").one("hidden.bs.modal", action).modal('hide');
     });
 
     // Get file or folder URL
