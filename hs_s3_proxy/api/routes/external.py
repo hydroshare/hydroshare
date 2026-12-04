@@ -3,10 +3,10 @@ import os
 import hashlib
 import xml.etree.ElementTree as ET
 import re
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Request, Response
 from api.lib.auth_service import verify_csrf_sync, verify_signature_sync
 from api.lib.authorization import check_s3_authorization
-from api.lib.event_service import post_s3_event
+from api.lib.event_service import post_s3_download_event, post_s3_event
 from api.lib.s3_auth import (
     get_s3_action_from_request,
     parse_authorization_header,
@@ -126,7 +126,7 @@ async def health_check():
 
 
 @router.api_route("/{full_path:path}", methods=["GET", "PUT", "POST", "DELETE", "HEAD"])
-async def proxy_s3_request(request: Request, full_path: str):
+async def proxy_s3_request(request: Request, full_path: str, background_tasks: BackgroundTasks):
     method = request.method
     headers = dict(request.headers)
     query_params = dict(request.query_params)
@@ -231,6 +231,19 @@ async def proxy_s3_request(request: Request, full_path: str):
         post_s3_event(
             action=action, bucket=authz_bucket, object_path=authz_prefix,
             username=username, user_id=user_id, file_size=file_size,
+            zone=s3_proxy.zone_for_bucket(authz_bucket),
+        )
+    content_path = (authz_prefix or "").split("/data/contents/", 1)
+    if (
+        action == "s3:GetObject"
+        and response.status_code in [200, 206]
+        and len(content_path) == 2
+        and RESOURCE_ID_RE.fullmatch(content_path[0])
+        and content_path[1]
+    ):
+        background_tasks.add_task(
+            post_s3_download_event, bucket=authz_bucket, object_path=authz_prefix,
+            username=username, user_id=user_id,
             zone=s3_proxy.zone_for_bucket(authz_bucket),
         )
     if action in ["s3:DeleteObject", "s3:DeleteObjects"] and response.status_code in [200, 204]:
