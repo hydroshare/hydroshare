@@ -594,6 +594,9 @@ TEMPLATES = [
 # VARY on cookie is not adequate for our use case
 # https://docs.djangoproject.com/en/4.2/topics/http/decorators/#django.views.decorators.vary.vary_on_cookie
 # alternatively, we could choose to implement cache at the view level -- this would likely be the best approach
+ROBOTS_NOINDEX_HTML = os.environ.get("ROBOTS_NOINDEX_HTML", "").lower() in {"1", "true", "yes"}
+ROBOTS_USE_SITEMAP = not ROBOTS_NOINDEX_HTML
+
 MIDDLEWARE = (
     # "mezzanine.core.middleware.UpdateCacheMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -615,6 +618,7 @@ MIDDLEWARE = (
     # "mezzanine.core.middleware.FetchFromCacheMiddleware",
     "hs_core.robots.RobotFilter",
     "hs_tracking.middleware.Tracking",
+    "hs_core.middleware.RobotsNoIndexMiddleware",
     "hs_core.middleware.HSClientMiddleware",
 )
 
