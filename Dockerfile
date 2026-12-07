@@ -23,6 +23,7 @@ COPY --from=mc-build /out/mc /usr/bin/mc
 
 RUN apt-get update
 RUN apt-get -y upgrade
+RUN pip install -c /hydroshare/docker-constraints.txt pymongo
 RUN npm uninstall -g phantomjs-prebuilt && rm -f /usr/bin/phantomjs
 RUN npm install -g npm@11.21.3 && npm cache clean --force
 RUN pip install --upgrade pip
@@ -32,11 +33,12 @@ RUN pip install "pillow==13.0.0"
 RUN pip install "deepdiff>=8.6.1"
 
 
-RUN pip install django-rest-knox
-RUN pip install django-celery-beat==2.7.0
+RUN pip install -c /hydroshare/docker-constraints.txt django-rest-knox
+RUN pip install -c /hydroshare/docker-constraints.txt django-celery-beat==2.7.0
 
 # installs specific commit until hsmodels gets a full release
-RUN pip install --upgrade git+https://github.com/hydroshare/hsmodels.git@22b7d610814a28065511ff03ba044ad66cc1bc98
+RUN pip install -c /hydroshare/docker-constraints.txt --upgrade git+https://github.com/hydroshare/hsmodels.git@22b7d610814a28065511ff03ba044ad66cc1bc98
+RUN pip check
 
 ENV LANG en_US.UTF-8
 ENV LANGUAGE en_US:en
