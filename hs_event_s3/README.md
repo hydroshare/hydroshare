@@ -20,7 +20,8 @@ deadline and no retry; neither the call nor its deadline delays the file
 response. A timeout does not prove the event was lost: it may already be queued.
 Tracking is best-effort. On Cloud Run, use instance-based billing for the
 proxy to keep CPU available after the response ends. Write and delete
-notifications are unchanged.
+notifications use an async HTTP client but are still awaited before returning
+the S3 response, with the existing event-service timeout.
 
 For download notifications, the proxy logs a warning if the auth service
 returns anything other than HTTP `204`, including the status code, bucket,
@@ -66,6 +67,28 @@ the queue drains, and verify those records appear in the normal export.
 Check whether a small concurrent download burst delays file-change
 processing. If it does, isolate tracking with a separate queue and dedicated
 worker capacity.
+
+## Why write and delete notifications remain awaited
+
+Write and delete events keep Django's resource metadata in sync with storage;
+download events only record usage statistics. If a delete notification is lost,
+the object can be gone from storage while still listed in HydroShare. A lost
+write notification can leave a stored file unregistered or prevent related
+metadata extraction from starting.
+
+The proxy therefore awaits write and delete notification attempts before
+returning the storage response. The async HTTP client lets other requests
+progress during network waits; it does not move these notifications into
+background tasks. An HTTP `204` acknowledges queueing, not completion of the
+worker's metadata updates.
+
+This is not guaranteed delivery: notification failures are logged without
+changing a successful storage response. Moving these notifications after the
+response would add exposure to Cloud Run CPU throttling or instance shutdown.
+That additional risk has not been measured. Background mutation notifications
+should be considered separately, with durable delivery or reconciliation
+requirements addressed rather than assuming the same loss tolerance as usage
+statistics.
 
 ## Proxy HTTP tests
 

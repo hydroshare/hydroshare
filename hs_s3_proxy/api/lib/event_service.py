@@ -19,7 +19,7 @@ EVENT_SERVICE_LIMITS = httpx.Limits(
     max_connections=EVENT_SERVICE_POOL_MAX_CONNECTIONS,
     max_keepalive_connections=EVENT_SERVICE_POOL_MAX_KEEPALIVE_CONNECTIONS,
 )
-EVENT_SERVICE_CLIENT = httpx.Client(
+EVENT_SERVICE_CLIENT = httpx.AsyncClient(
     timeout=EVENT_SERVICE_TIMEOUT,
     limits=EVENT_SERVICE_LIMITS,
 )
@@ -27,7 +27,7 @@ DOWNLOAD_EVENT_CLIENT = httpx.AsyncClient(limits=EVENT_SERVICE_LIMITS)
 
 
 async def close_event_service_clients() -> None:
-    EVENT_SERVICE_CLIENT.close()
+    await EVENT_SERVICE_CLIENT.aclose()
     await DOWNLOAD_EVENT_CLIENT.aclose()
 
 
@@ -73,7 +73,7 @@ def zone_for_bucket(bucket: str) -> str:
     return ""
 
 
-def post_s3_event(
+async def post_s3_event(
     action: str,
     bucket: str,
     object_path: str,
@@ -106,7 +106,7 @@ def post_s3_event(
         )
 
     try:
-        response = EVENT_SERVICE_CLIENT.post(url, json=payload)
+        response = await EVENT_SERVICE_CLIENT.post(url, json=payload)
         if response.status_code not in (200, 204):
             logger.error(
                 f"Event service returned {response.status_code} for {action} "

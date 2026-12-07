@@ -2,7 +2,7 @@
 
 import asyncio
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import Response
@@ -168,6 +168,7 @@ class DownloadTrackingTests(unittest.TestCase):
         self.backend.return_value = Response(status_code=204)
         with patch(
             "api.lib.event_service.EVENT_SERVICE_CLIENT.post",
+            new_callable=AsyncMock,
             return_value=httpx.Response(204),
         ) as mutation_post:
             for method in ("PUT", "DELETE"):
@@ -176,7 +177,7 @@ class DownloadTrackingTests(unittest.TestCase):
                     self.assertEqual(response.status_code, 204)
 
         self.assertEqual(
-            [call.kwargs["json"]["action"] for call in mutation_post.call_args_list],
+            [call.kwargs["json"]["action"] for call in mutation_post.await_args_list],
             ["s3:PutObject", "s3:DeleteObject"],
         )
         self.event_post.assert_not_called()
