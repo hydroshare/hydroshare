@@ -1,6 +1,7 @@
 from urllib.parse import urlparse
 
 import robot_detection
+from django.conf import settings
 from ipware.ip import get_ip
 
 from hs_tools_resource.models import (RequestUrlBase,
@@ -45,6 +46,14 @@ def is_human(user_agent):
     if robot_detection.is_robot(str(user_agent)):
         return False
     return True
+
+
+def skip_non_human(request):
+    """Return True if this request should not be tracked because it is non-human
+    and the TRACKING_FILTER_NON_HUMAN setting is enabled."""
+    if not getattr(settings, 'TRACKING_FILTER_NON_HUMAN', False):
+        return False
+    return not getattr(request, 'is_human', False)
 
 
 def get_std_log_fields(request, session=None):

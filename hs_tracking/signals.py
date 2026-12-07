@@ -8,7 +8,7 @@ from hs_core.hydroshare.utils import current_site_url
 
 from .models import Session
 from .models import Variable
-from .utils import get_std_log_fields
+from .utils import get_std_log_fields, skip_non_human
 
 
 @receiver(user_logged_in, dispatch_uid='id_capture_login')
@@ -79,6 +79,10 @@ def capture_download(**kwargs):
     if 'request' not in list(kwargs.keys()):
         return
 
+    # optionally exit early if not human (see TRACKING_FILTER_NON_HUMAN)
+    if skip_non_human(kwargs['request']):
+        return
+
     fields, session = get_common_download_fields(**kwargs)
     fields['file_size'] = kwargs['file_size']
     fields['filename'] = kwargs['download_file_name']
@@ -97,6 +101,10 @@ def capture_resource_download(**kwargs):
 
     # exit early if the request is not passed in as a kwarg
     if 'request' not in list(kwargs.keys()):
+        return
+
+    # optionally exit early if not human (see TRACKING_FILTER_NON_HUMAN)
+    if skip_non_human(kwargs['request']):
         return
 
     fields, session = get_common_download_fields(**kwargs)

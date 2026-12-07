@@ -2,12 +2,13 @@ from unittest.mock import Mock, patch
 
 from django.contrib.auth.models import AnonymousUser
 from django.http import HttpResponse
-from django.test import RequestFactory, SimpleTestCase
+from django.test import RequestFactory, SimpleTestCase, override_settings
 
 from hs_tracking.middleware import Tracking
 from hs_tracking.signals import capture_download, capture_resource_download
 
 
+@override_settings(TRACKING_FILTER_NON_HUMAN=False)
 class ActivityTrackingTests(SimpleTestCase):
     def setUp(self):
         self.factory = RequestFactory()
@@ -130,3 +131,34 @@ class ActivityTrackingTests(SimpleTestCase):
         capture_download(resource=self.resource)
         capture_resource_download(resource=self.resource)
         self.session.record.assert_not_called()
+
+    @override_settings(TRACKING_FILTER_NON_HUMAN=True)
+    def test_filter_enabled_skips_non_human_visits(self):
+        middleware = Tracking(lambda request: HttpResponse())
+        for request, user_agent, expected in self.requests(self.resource.absolute_url):
+            with self.subTest(user_agent=user_agent, is_human=getattr(request, 'is_human', None)):
+                self.session.record.reset_mock()
+                middleware.process_response(request, HttpResponse())
+                if getattr(request, 'is_human', False):
+                    self.session.record.assert_called_once()
+                else:
+                    self.session.record.assert_not_called()
+
+    @override_settings(TRACKING_FILTER_NON_HUMAN=True)
+    @patch('hs_tracking.signals.current_site_url', return_value='https://www.hydroshare.org')
+    def test_filter_enabled_skips_non_human_downloads(self, site_url):
+        for receiver in [capture_download, capture_resource_download]:
+            for request, user_agent, expected in self.requests('/download/'):
+                with self.subTest(receiver=receiver.__name__, user_agent=user_agent,
+                                  is_human=getattr(request, 'is_human', None)):
+                    self.session.record.reset_mock()
+                    receiver(
+                        request=request,
+                        resource=self.resource,
+                        file_size=512,
+                        download_file_name='data.csv',
+                    )
+                    if getattr(request, 'is_human', False):
+                        self.session.record.assert_called_once()
+                    else:
+                        self.session.record.assert_not_called()

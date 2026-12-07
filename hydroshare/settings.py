@@ -841,6 +841,9 @@ TRACKING_PROFILE_FIELDS = [
     "country",
 ]
 TRACKING_USER_FIELDS = ["username", "email", "first_name", "last_name"]
+# When True, visits and downloads from requests classified as non-human (bots, or no
+# User-Agent) are not recorded. Defaults to False so all activity is recorded.
+TRACKING_FILTER_NON_HUMAN = os.environ.get("TRACKING_FILTER_NON_HUMAN", "false").lower() in ("1", "true", "yes")
 
 
 # Content Security Policy

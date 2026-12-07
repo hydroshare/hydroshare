@@ -57,6 +57,10 @@ class Tracking(MiddlewareMixin):
         if request.path.startswith('/heartbeat/'):
             return response
 
+        # optionally filter out web crawlers (see TRACKING_FILTER_NON_HUMAN)
+        if utils.skip_non_human(request):
+            return response
+
         # filter out everything that is not an OK response
         if response.status_code != 200:
             return response
