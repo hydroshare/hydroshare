@@ -47,6 +47,10 @@ export default class Search extends Model {
       }
 
       const incoming = await response.json();
+      if (controller.signal.aborted) {
+        return false;
+      }
+      this.warnUnavailableGeometry(response);
       this.commit((state) => {
         if (Array.isArray(incoming)) {
           state.results = incoming.map(this._parseResult);
@@ -84,8 +88,10 @@ export default class Search extends Model {
   public static async fetchMore(params: ISearchParams): Promise<boolean> {
     params.paginationToken =
       this.$state.results[this.$state.results.length - 1]._paginationToken;
+    const controller = this.abortController;
     const response: Response = await fetch(
       `${ENDPOINTS.search}?${getQueryString(params)}`,
+      { signal: controller.signal },
     );
 
     if (!response.ok) {
@@ -93,6 +99,10 @@ export default class Search extends Model {
     }
 
     const incoming = await response.json();
+    if (controller.signal.aborted) {
+      return false;
+    }
+    this.warnUnavailableGeometry(response);
 
     this.commit((state) => {
       state.results = [
@@ -114,6 +124,15 @@ export default class Search extends Model {
     }
     const data = await response.json();
     return data;
+  }
+
+  private static warnUnavailableGeometry(response: Response) {
+    if (response.headers.get("X-GeoConnex-Geometry-Unavailable")) {
+      Notifications.toast({
+        message: "Some feature geometries could not be used. Those features match explicit associations only.",
+        type: "warning",
+      });
+    }
   }
 
   /** Transform raw result data from API into `IResult` shaped objects */

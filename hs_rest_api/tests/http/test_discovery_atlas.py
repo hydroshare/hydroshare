@@ -1,5 +1,5 @@
 import json
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from unittest_parametrize import ParametrizedTestCase, parametrize, param
 
@@ -12,6 +12,7 @@ from rest_framework import status
 from rest_framework.test import APIRequestFactory
 
 from hs_rest_api.discovery_atlas import SearchQuery, search as discovery_atlas_search
+from hs_rest_api.geoconnex_geometry import resolve_feature_geometries
 
 
 class TestSearchQuery(ParametrizedTestCase):
@@ -94,6 +95,39 @@ class TestSearchQuery(ParametrizedTestCase):
 
         self.assertIn({"in": {"path": "geospatialRelation", "value": uris}}, query._filters)
         self.assertTrue(query.has_filters)
+
+    def test_feature_geometry_with_fallback_and_spatial_bounds(self):
+        geometry = {"type": "Point", "coordinates": [-111, 40]}
+        query = SearchQuery(
+            geospatialRelation=["https://geoconnex.us/ref/gages/123"],
+            featureGeometries=[geometry],
+            unresolvedGeospatialRelations=["urn:example:unavailable"],
+            spatialFeatureMatch=True,
+            spatialBounds="-112,39,-110,41",
+            paginationToken=None,
+        )
+        self.assertIn({
+            "compound": {
+                "should": [
+                    {"geoShape": {"path": "_spatialSearchGeometry", "relation": "intersects", "geometry": geometry}},
+                    {"in": {"path": "geospatialRelation", "value": ["urn:example:unavailable"]}},
+                ],
+                "minimumShouldMatch": 1,
+            },
+        }, query._filters)
+        self.assertEqual(query._filters[-1]["geoShape"]["relation"], "intersects")
+
+    def test_spatial_feature_search_does_not_match_resolved_associations(self):
+        geometry = {"type": "Point", "coordinates": [-111, 40]}
+        query = SearchQuery(
+            geospatialRelation=["https://geoconnex.us/ref/gages/123"],
+            featureGeometries=[geometry],
+            spatialFeatureMatch=True,
+            paginationToken=None,
+        )
+        self.assertEqual(query._filters[-1]["compound"]["should"], [
+            {"geoShape": {"path": "_spatialSearchGeometry", "relation": "intersects", "geometry": geometry}},
+        ])
 
     def test_stages_with_multiple_query_params(self):
         term = "floodplain"
@@ -433,7 +467,72 @@ class TestSearchQuery(ParametrizedTestCase):
         ])
 
 
+class TestGeoConnexGeometry(SimpleTestCase):
+    @patch("hs_rest_api.geoconnex_geometry.requests.get")
+    def test_resolves_real_geometry_and_preserves_partial_failure(self, mock_get):
+        uri = "https://geoconnex.us/ref/hu02/01"
+        geometry = {
+            "type": "Polygon",
+            "coordinates": [[[-112, 40], [-110, 40], [-110, 42], [-112, 40]]],
+        }
+        feature = {"type": "Feature", "properties": {"uri": uri}, "geometry": geometry}
+        response = MagicMock(status_code=200)
+        response.iter_content.return_value = [json.dumps(feature).encode()]
+        mock_get.return_value.__enter__.return_value = response
+
+        geometries, unavailable = resolve_feature_geometries([uri, "urn:example:feature"])
+
+        self.assertEqual(geometries, [geometry])
+        self.assertEqual(unavailable, ["urn:example:feature"])
+        self.assertEqual(mock_get.call_count, 1)
+        self.assertFalse(mock_get.call_args.kwargs["allow_redirects"])
+
+    @patch("hs_rest_api.geoconnex_geometry.requests.get")
+    def test_missing_or_mismatched_geometry_falls_back_to_association(self, mock_get):
+        uri = "https://geoconnex.us/ref/gages/123"
+        response = MagicMock(status_code=200)
+        response.iter_content.return_value = [json.dumps({
+            "type": "Feature", "properties": {"uri": "https://geoconnex.us/ref/gages/other"},
+            "geometry": {"type": "Point", "coordinates": [-111, 40]},
+        }).encode()]
+        mock_get.return_value.__enter__.return_value = response
+        geometries, unavailable = resolve_feature_geometries([uri])
+        self.assertEqual(geometries, [])
+        self.assertEqual(unavailable, [uri])
+
+    @patch("hs_rest_api.geoconnex_geometry.requests.get")
+    def test_unavailable_service_falls_back_without_following_redirect(self, mock_get):
+        uri = "https://geoconnex.us/ref/gages/123"
+        mock_get.return_value.__enter__.return_value = MagicMock(status_code=302)
+        geometries, unavailable = resolve_feature_geometries([uri])
+        self.assertEqual(geometries, [])
+        self.assertEqual(unavailable, [uri])
+        self.assertFalse(mock_get.call_args.kwargs["allow_redirects"])
+
+
 class TestSearchEndpointUnit(SimpleTestCase):
+
+    @patch("hs_rest_api.discovery_atlas.MongoDBClient.get_discovery_collection")
+    @patch("hs_rest_api.discovery_atlas.resolve_feature_geometries")
+    def test_spatial_feature_search_and_warning(self, mock_resolve, mock_collection):
+        mock_collection.return_value.aggregate.return_value.to_list.return_value = []
+        geometry = {"type": "Point", "coordinates": [-111, 40]}
+        uris = ["https://geoconnex.us/ref/gages/123", "urn:example:feature"]
+        mock_resolve.return_value = ([geometry], [uris[1]])
+        request = APIRequestFactory().get("/discovery-atlas/search", {
+            "geospatialRelation": uris,
+            "geospatialMatch": "spatial",
+        })
+
+        response = discovery_atlas_search(request)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response["X-GeoConnex-Geometry-Unavailable"], "1")
+        mock_resolve.assert_called_once_with(uris)
+        filters = mock_collection.return_value.aggregate.call_args.args[0][0]["$search"]["compound"]["filter"]
+        clause = next(item["compound"] for item in filters if item.get("compound", {}).get("minimumShouldMatch") == 1)
+        self.assertEqual(clause["should"][0]["geoShape"]["geometry"], geometry)
+        self.assertEqual(clause["should"][1]["in"]["value"], [uris[1]])
 
     @patch("hs_rest_api.discovery_atlas.MongoDBClient.get_discovery_collection")
     def test_geospatial_relations_are_repeated_query_parameters(self, mock_collection):
@@ -446,6 +545,11 @@ class TestSearchEndpointUnit(SimpleTestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         filters = mock_collection.return_value.aggregate.call_args.args[0][0]["$search"]["compound"]["filter"]
         self.assertIn({"in": {"path": "geospatialRelation", "value": uris}}, filters)
+
+    def test_invalid_feature_coverage_option_is_rejected(self):
+        request = APIRequestFactory().get("/discovery-atlas/search", {"geospatialMatch": "maybe"})
+        response = discovery_atlas_search(request)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     @patch("hs_rest_api.discovery_atlas.MongoDBClient.get_discovery_collection")
     def test_invalid_geospatial_relation_rejects_whole_request(self, mock_collection):

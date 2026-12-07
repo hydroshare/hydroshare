@@ -20,6 +20,8 @@
       <cd-search-sidebar
         @update:model-value="pushSearchRoute"
         v-model="filter"
+        :geoconnex-match="geoconnexMatch"
+        @update:geoconnex-match="onGeoConnexMatchChange"
         class="mr-0 mr-md-8"
       />
 
@@ -371,7 +373,7 @@
 </template>
 
 <script lang="ts">
-import { Component, Vue, toNative } from "vue-facing-decorator";
+import { Component, Vue, toNative, Watch } from "vue-facing-decorator";
 import {
   MIN_YEAR,
   MAX_YEAR,
@@ -395,6 +397,7 @@ import {
   EnumShortParams,
   EnumDictionary,
   EnumHistoryTypes,
+  GeoConnexMatchMode,
 } from "@/types";
 import CdRangeInput from "./cd.range-input.vue";
 import { useRoute, useRouter } from "vue-router";
@@ -427,11 +430,13 @@ const sortOptions: SortOption[] = [
 class CdSearchResults extends Vue {
   isIntersecting = false;
   searchQuery = "";
+  geoconnexMatch: GeoConnexMatchMode = "spatial";
   pageNumber = 1;
   pageSize = 20;
   hasMore = true;
   isSearching = false;
   isFetchingMore = false;
+  private searchVersion = 0;
   sortTableBy: SortOption[] = []; // Used by the table
   sortDropdownBy = sortOptions[0]; // Used by the dropdown
 
@@ -735,6 +740,10 @@ class CdSearchResults extends Vue {
       params = { ...params, ...f.getQueryParams() };
     });
 
+    if (params.geospatialRelation?.length) {
+      params.geospatialMatch = this.geoconnexMatch;
+    }
+
     return params;
   }
 
@@ -755,6 +764,9 @@ class CdSearchResults extends Vue {
     this.registeredFilters.forEach((f) => {
       params = { ...params, ...f.getRouteParams() };
     });
+    if (this.geoconnexMatch === "exact") {
+      params[EnumShortParams.GEOSPATIAL_MATCH] = "exact";
+    }
     return params as EnumDictionary<EnumShortParams, any>;
   }
 
@@ -762,6 +774,23 @@ class CdSearchResults extends Vue {
     this._loadRouteParams();
     if (typeof window !== "undefined") {
       resolveFeatureLabels(this.filter.geospatialRelation.value || []);
+    }
+    this.sendRouteParams();
+    this._onSearch();
+  }
+
+  get featureRouteValue() {
+    return this.$route.query[EnumShortParams.GEOSPATIAL_RELATION];
+  }
+
+  @Watch("featureRouteValue")
+  onFeatureRouteChange() {
+    const filter = this.filter.geospatialRelation;
+    filter.clear();
+    filter.loadFromRoute(this.$route.query);
+    if (filter.value) {
+      filter.value = [...new Set<string>(filter.value)];
+      resolveFeatureLabels(filter.value);
     }
     this.sendRouteParams();
     this._onSearch();
@@ -812,7 +841,7 @@ class CdSearchResults extends Vue {
     });
   }
 
-  /** Pushes the desired search to the router, which will reload the route with the new query parameters */
+  /** Pushes the desired search to the router with the new query parameters */
   pushSearchRoute(value?: string) {
     if (value && this.route.name !== "search") {
       this.router
@@ -823,7 +852,6 @@ class CdSearchResults extends Vue {
     try {
       this.logHistory();
 
-      // This will reload the component because the router-view in the App component has `:key="route.fullPath"`
       this.router
         .push({
           name: "search",
@@ -843,29 +871,47 @@ class CdSearchResults extends Vue {
   }
 
   async _onSearch() {
+    const version = ++this.searchVersion;
     this.hasMore = true;
     this.isSearching = true;
+    this.isFetchingMore = false;
     this.pageNumber = 1;
 
-    this.hasMore = !!(await Search.search(this.queryParams));
-    this.isSearching = false;
+    const hasMore = !!(await Search.search(this.queryParams));
+    if (version === this.searchVersion) {
+      this.hasMore = hasMore;
+      this.isSearching = false;
+    }
   }
 
   /** Get the next page of results. */
   public async fetchMore() {
+    const version = this.searchVersion;
     this.pageNumber++;
     this.isFetchingMore = true;
     try {
-      this.hasMore = await Search.fetchMore(this.queryParams);
+      const hasMore = await Search.fetchMore(this.queryParams);
+      if (version === this.searchVersion) {
+        this.hasMore = hasMore;
+      }
     } catch (e) {
-      console.log(e);
+      if (version === this.searchVersion) {
+        console.log(e);
+      }
     }
-    this.isFetchingMore = false;
+    if (version === this.searchVersion) {
+      this.isFetchingMore = false;
+    }
   }
 
   public onFilterControlChange(filter: Filter) {
     filter.isEnabled = true;
 
+    this.pushSearchRoute();
+  }
+
+  public onGeoConnexMatchChange(mode: GeoConnexMatchMode) {
+    this.geoconnexMatch = mode;
     this.pushSearchRoute();
   }
 
@@ -933,6 +979,7 @@ class CdSearchResults extends Vue {
   /** Load route query parameters into component values. */
   private _loadRouteParams() {
     this.searchQuery = this.$route.query[EnumShortParams.QUERY] as string;
+    this.geoconnexMatch = this.$route.query[EnumShortParams.GEOSPATIAL_MATCH] === "exact" ? "exact" : "spatial";
     this.registeredFilters.forEach((f) => f.loadFromRoute(this.$route.query));
     if (this.filter.geospatialRelation.value) {
       this.filter.geospatialRelation.value = [...new Set<string>(this.filter.geospatialRelation.value)];

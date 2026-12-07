@@ -1,6 +1,6 @@
 <template>
   <v-container id="main-container">
-    <router-view name="content" :key="$route.fullPath" />
+    <router-view name="content" :key="contentKey" />
   </v-container>
 
   <cz-notifications/>
@@ -24,6 +24,23 @@ import { CzNotifications } from "@cznethub/cznet-vue-core";
   components: { CzNotifications },
 })
 class App extends Vue {
+  get contentKey() {
+    if (this.$route.name !== "search") {
+      return this.$route.fullPath;
+    }
+
+    const query = { ...this.$route.query };
+    delete query.gr;
+    if (!query.sortBy || (query.sortBy === "relevance" && (!query.order || query.order === "asc"))) {
+      delete query.sortBy;
+      delete query.order;
+    }
+    const entries = Object.entries(query)
+      .map(([key, value]) => [key, Array.isArray(value) && value.length === 1 ? value[0] : value] as const)
+      .sort(([a], [b]) => a.localeCompare(b));
+    return JSON.stringify([this.$route.path, entries]);
+  }
+
   created() {}
 }
 export default toNative(App);

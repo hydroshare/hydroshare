@@ -20,6 +20,7 @@ from rest_framework.decorators import api_view
 from rest_framework import status as http_status
 
 from hs_core.hydroshare_atlas_discovery_collection import MongoDBClient
+from hs_rest_api.geoconnex_geometry import resolve_feature_geometries
 
 
 _ABSOLUTE_URI = re.compile(
@@ -50,6 +51,9 @@ class SearchQuery(BaseModel):
     fundingFunderName: Optional[str] = None
     creativeWorkStatus: Optional[list[str]] = []
     geospatialRelation: list[str] = []
+    featureGeometries: list[dict] = []
+    unresolvedGeospatialRelations: list[str] = []
+    spatialFeatureMatch: bool = False
     spatialBounds: Optional[tuple[float, float, float, float]] = None
     pageNumber: int = 1
     pageSize: int = 20
@@ -189,7 +193,24 @@ class SearchQuery(BaseModel):
         filters.append({'term': {'path': '@type', 'query': "ScientificDataset"}})
 
         if self.geospatialRelation:
-            filters.append({'in': {'path': 'geospatialRelation', 'value': self.geospatialRelation}})
+            if self.spatialFeatureMatch:
+                matches = [
+                    {'geoShape': {
+                        'path': '_spatialSearchGeometry',
+                        'relation': 'intersects',
+                        'geometry': geometry,
+                    }} for geometry in self.featureGeometries
+                ]
+                if self.unresolvedGeospatialRelations:
+                    matches.append({'in': {
+                        'path': 'geospatialRelation',
+                        'value': self.unresolvedGeospatialRelations,
+                    }})
+                filters.append({'compound': {'should': [
+                    *matches,
+                ], 'minimumShouldMatch': 1}})
+            else:
+                filters.append({'in': {'path': 'geospatialRelation', 'value': self.geospatialRelation}})
 
         if self.spatialBounds:
             west, south, east, north = self.spatialBounds
@@ -553,6 +574,9 @@ def convert_objectid(obj):
                           description="Repeat to match any explicitly associated geospatial feature URI",
                           type=openapi.TYPE_ARRAY, items=openapi.Items(type=openapi.TYPE_STRING),
                           collection_format='multi'),
+        openapi.Parameter('geospatialMatch', openapi.IN_QUERY,
+                          description="Match exact associations or intersecting feature geometry",
+                          type=openapi.TYPE_STRING, enum=['exact', 'spatial']),
         openapi.Parameter('spatialBounds', openapi.IN_QUERY,
                           description="Spatial rectangle bounds as west,south,east,north",
                           type=openapi.TYPE_STRING),
@@ -595,6 +619,15 @@ def search(request):
         )
     except (PydanticValidationError, ValueError) as ex:
         return JsonResponse({'detail': str(ex)}, status=http_status.HTTP_400_BAD_REQUEST)
+    match_mode = request.GET.get('geospatialMatch', 'exact')
+    if match_mode not in ('exact', 'spatial'):
+        return JsonResponse({'detail': 'geospatialMatch must be exact or spatial'},
+                            status=http_status.HTTP_400_BAD_REQUEST)
+    unavailable = []
+    if match_mode == 'spatial' and search_query.geospatialRelation:
+        search_query.spatialFeatureMatch = True
+        search_query.featureGeometries, unavailable = resolve_feature_geometries(search_query.geospatialRelation)
+        search_query.unresolvedGeospatialRelations = unavailable
     stages = search_query.stages
     if not search_query.paginationToken:
         stages.append({"$skip": (search_query.pageNumber - 1) * search_query.pageSize})
@@ -611,7 +644,10 @@ def search(request):
     result = MongoDBClient.get_discovery_collection().aggregate(stages).to_list(None)
 
     result = convert_objectid(result)
-    return JsonResponse(result, safe=False)
+    response = JsonResponse(result, safe=False)
+    if unavailable:
+        response['X-GeoConnex-Geometry-Unavailable'] = str(len(unavailable))
+    return response
 
 
 @swagger_auto_schema(

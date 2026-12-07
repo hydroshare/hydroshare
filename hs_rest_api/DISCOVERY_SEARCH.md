@@ -127,6 +127,21 @@ the results. Values must be absolute URIs; invalid values return HTTP 400. Resou
 metadata exports the relation values as `geospatialRelation`, and the Atlas Search
 index maps them as unnormalized tokens.
 
+With `geospatialMatch=spatial`, the API instead matches resource-level spatial
+coverage intersecting the actual geometry of any selected GeoConnex reference feature.
+This is ANDed with other filters, including `spatialBounds`. Discover offers a choice
+between exact association and spatial matching, defaulting to spatial; the API defaults
+to exact matching.
+
+The server resolves `https://geoconnex.us/ref/<collection>/<id>` features through the
+GeoConnex reference service. If a URI cannot be resolved, has unsupported or invalid
+geometry, or exceeds the lookup or query limits, its explicit association can still
+match; the response includes `X-GeoConnex-Geometry-Unavailable` with the number of
+affected features. Discover displays a warning. A request resolves at most 20 features,
+with an 8 MiB limit per feature response and an 8 MiB combined BSON geometry limit.
+Spatial matching depends on the existing `_spatialSearchGeometry` index and on resource
+coverage being indexed as described below.
+
 Deploy the updated `fuzzy_search` index definition before using this filter. For an
 existing index, update its definition in Atlas or from `mongosh` (adjust the file
 path and database name for the deployment):

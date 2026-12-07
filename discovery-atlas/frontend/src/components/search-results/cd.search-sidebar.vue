@@ -264,21 +264,19 @@
           <v-expansion-panel-text>
             <cd-spatial-filter-map
               :bounds="modelValue.spatialBounds.value || null"
+              :features="lookup.features"
+              :selected="modelValue.geospatialRelation.value || []"
               @update:bounds="onSpatialBoundsChange"
               @update:viewport="viewportBounds = $event"
+              @toggle-feature="onMapFeatureToggle"
             />
-          </v-expansion-panel-text>
-        </v-expansion-panel>
-
-        <v-expansion-panel tile>
-          <v-expansion-panel-title class="py-0 px-4" color="grey-lighten-4">
-            <div class="text-body-1">GeoConnex feature</div>
-          </v-expansion-panel-title>
-          <v-expansion-panel-text>
             <cd-geoconnex-filter
+              class="mt-4"
               :selected="modelValue.geospatialRelation.value || []"
               :viewport-bounds="viewportBounds"
+              :match-mode="geoconnexMatch"
               @update:selected="onGeospatialRelationsChange"
+              @update:match-mode="$emit('update:geoconnex-match', $event)"
             />
           </v-expansion-panel-text>
         </v-expansion-panel>
@@ -306,25 +304,28 @@ import {
 import CdSearch from "@/components/search/cd.search.vue";
 import SearchResults from "@/models/search-results.model";
 import Search from "@/models/search.model";
-import { EnumHistoryTypes } from "@/types";
+import { EnumHistoryTypes, GeoConnexMatchMode } from "@/types";
 import CdRangeInput from "./cd.range-input.vue";
 import CdSpatialFilterMap from "./cd.spatial-filter-map.vue";
 import CdGeoconnexFilter from "./cd.geoconnex-filter.vue";
+import { lookup } from "./geoconnex";
 import { Filter } from "./filter";
 
 @Component({
   name: "cd-search-sidebar",
   components: { CdSearch, CdRangeInput, CdSpatialFilterMap, CdGeoconnexFilter },
-  emits: ["update:model-value"],
+  emits: ["update:model-value", "update:geoconnex-match"],
 })
 class CdSearchSidebar extends Vue {
   @Prop() modelValue!: { [key: string]: Filter };
+  @Prop({ default: "spatial" }) geoconnexMatch!: GeoConnexMatchMode;
 
   contentTypeLogos = contentTypeLogos;
   sharingStatusIcons = sharingStatusIcons;
   contentTypeLabels = contentTypeLabels;
   enumHistoryTypes = EnumHistoryTypes;
   viewportBounds: string | null = null;
+  lookup = lookup;
 
   public get registeredFilters() {
     return Object.values(this.modelValue);
@@ -365,6 +366,13 @@ class CdSearchSidebar extends Vue {
     filter.value = uris;
     filter.isEnabled = uris.length > 0;
     this.$emit("update:model-value", this.modelValue);
+  }
+
+  public onMapFeatureToggle(uri: string) {
+    const selected: string[] = this.modelValue.geospatialRelation.value || [];
+    this.onGeospatialRelationsChange(
+      selected.includes(uri) ? selected.filter(value => value !== uri) : [...selected, uri],
+    );
   }
 
   public clearFilters() {

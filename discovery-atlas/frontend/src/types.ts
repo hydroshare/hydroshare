@@ -60,6 +60,7 @@ export interface ISearchParams {
   creativeWorkStatus?: string[];
   contentType?: string[];
   geospatialRelation?: string[];
+  geospatialMatch?: GeoConnexMatchMode;
   paginationToken?: string;
 }
 
@@ -67,6 +68,8 @@ export interface ITypeaheadParams {
   term: string;
   field: EnumHistoryTypes;
 }
+
+export type GeoConnexMatchMode = "exact" | "spatial";
 
 export enum EnumShortParams {
   QUERY = "q",
@@ -81,6 +84,7 @@ export enum EnumShortParams {
   DATA_COVERAGE = "dc",
   SPATIAL_BOUNDS = "sb",
   GEOSPATIAL_RELATION = "gr",
+  GEOSPATIAL_MATCH = "gm",
 }
 
 export enum EnumHistoryTypes {

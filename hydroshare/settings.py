@@ -663,6 +663,7 @@ CSRF_TRUSTED_ORIGINS = [
 
 # Allow credentials (cookies, authorization headers) to be included in CORS requests
 CORS_ALLOW_CREDENTIALS = True
+CORS_EXPOSE_HEADERS = ["X-GeoConnex-Geometry-Unavailable"]
 
 # List of allowed hosts for redirects after login
 ALLOWED_REDIRECT_HOSTS = [

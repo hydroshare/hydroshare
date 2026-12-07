@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import type { GeoConnexMatchMode } from '@/types'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
+  cancelFeatureLookup,
   featureLabel,
   isAbsoluteUri,
   loadCollections,
@@ -8,8 +10,11 @@ import {
   lookup,
 } from './geoconnex'
 
-const props = defineProps<{ selected: string[], viewportBounds: string | null }>()
-const emit = defineEmits<{ 'update:selected': [uris: string[]] }>()
+const props = defineProps<{ selected: string[], viewportBounds: string | null, matchMode: GeoConnexMatchMode }>()
+const emit = defineEmits<{
+  'update:selected': [uris: string[]]
+  'update:matchMode': [mode: GeoConnexMatchMode]
+}>()
 const manualUri = ref('')
 const manualError = ref('')
 const collections = computed(() => lookup.collections.map(collection => ({
@@ -22,10 +27,20 @@ onMounted(() => {
     loadCollections()
 })
 
-watch(() => props.viewportBounds, (bounds) => {
-  if (lookup.useMapBounds && bounds && lookup.collection)
-    loadFeatures(bounds)
-})
+onBeforeUnmount(() => cancelFeatureLookup())
+
+watch(
+  () => [props.viewportBounds, lookup.collection] as const,
+  ([bounds, collection], previous, onCleanup) => {
+    cancelFeatureLookup(!bounds || !collection || previous?.[1] !== collection)
+    const timer = setTimeout(loadFeatures, 300, bounds)
+    onCleanup(() => {
+      clearTimeout(timer)
+      cancelFeatureLookup(false)
+    })
+  },
+  { immediate: true },
+)
 
 function addUri(uri: string | null) {
   if (uri === null)
@@ -48,8 +63,19 @@ function removeUri(uri: string) {
 <template>
   <div>
     <p class="text-caption mb-3">
-      Find resources associated with any selected feature.
+      Find resources by their relationship to any selected feature.
     </p>
+    <v-select
+      :model-value="matchMode"
+      :items="[
+        { title: 'Spatial coverage intersects feature', value: 'spatial' },
+        { title: 'Exact feature association', value: 'exact' },
+      ]"
+      label="Feature match"
+      variant="outlined"
+      density="compact"
+      @update:model-value="emit('update:matchMode', $event)"
+    />
     <v-autocomplete
       v-model="lookup.collection"
       :items="collections"
@@ -58,7 +84,6 @@ function removeUri(uri: string) {
       variant="outlined"
       density="compact"
       clearable
-      @update:model-value="loadFeatures(viewportBounds)"
     />
     <p v-if="lookup.collectionsError" role="alert" class="text-error text-caption">
       {{ lookup.collectionsError }}
@@ -66,15 +91,8 @@ function removeUri(uri: string) {
         Retry
       </button>
     </p>
-    <v-checkbox
-      v-model="lookup.useMapBounds"
-      label="Limit lookup to current map bounds"
-      density="compact"
-      hide-details
-      @update:model-value="loadFeatures(viewportBounds)"
-    />
-    <p v-if="lookup.useMapBounds && !viewportBounds" class="text-caption">
-      Open the spatial coverage map to use its current bounds.
+    <p class="text-caption">
+      Features shown are limited to the current map area. Click a feature on the map or select it below.
     </p>
     <v-autocomplete
       :model-value="null"
