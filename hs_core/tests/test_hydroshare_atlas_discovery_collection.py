@@ -221,6 +221,30 @@ class TestCollectFileToCatalog(ParametrizedTestCase):
             },
         )
 
+    def test_legacy_type_key_spatial_box_is_normalized_for_search(self):
+        metadata = {
+            **SAMPLE_METADATA,
+            "spatialCoverage": {
+                "type": "Place",
+                "geo": {"type": "GeoShape", "box": "41.867 -111.505 41.863 -111.511"},
+            },
+        }
+        self.mock_s3.get_object.return_value = _make_s3_response(metadata)
+
+        collect_file_to_catalog("bucket/res/.hsjsonld/dataset_metadata.json")
+
+        _, indexed_metadata = self.mock_collection.find_one_and_replace.call_args[0]
+        self.assertEqual(
+            indexed_metadata["_spatialSearchGeometry"],
+            {
+                "type": "Polygon",
+                "coordinates": [[
+                    [-111.511, 41.863], [-111.505, 41.863], [-111.505, 41.867],
+                    [-111.511, 41.867], [-111.511, 41.863],
+                ]],
+            },
+        )
+
     def test_spatial_box_crossing_antimeridian_is_normalized_to_multipolygon(self):
         metadata = {
             **SAMPLE_METADATA,

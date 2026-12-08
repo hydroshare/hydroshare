@@ -226,7 +226,8 @@ def _spatial_search_geometry(spatial_coverage: dict | None) -> dict | None:
     if not isinstance(geo, dict):
         return None
 
-    geo_type = geo.get("@type")
+    # Older catalog records use "type" rather than the JSON-LD "@type" key.
+    geo_type = geo.get("@type") or geo.get("type")
     if geo_type == "GeoCoordinates":
         try:
             latitude = float(geo["latitude"])

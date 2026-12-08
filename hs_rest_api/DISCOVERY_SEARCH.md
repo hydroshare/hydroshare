@@ -164,7 +164,8 @@ normalized `_spatialSearchGeometry` GeoJSON field for this query. The Atlas Sear
 maps that field as `geo` with `indexShapes` enabled.
 
 Normalization accepts both the discovery adapter's `north,east,south,west` box order and
-the Schema.org `south,west,north,east` order. Existing documents indexed without searchable
+the Schema.org `south,west,north,east` order, and reads the geometry type from either
+`@type` or the legacy `type` key used by older catalog records. Existing documents indexed without searchable
 geometry must be refreshed after deploying this normalization fix.
 
 After deploying a change to the index definition, rebuild the `fuzzy_search` index and
