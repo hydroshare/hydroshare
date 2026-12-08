@@ -14,7 +14,7 @@ _MAX_QUERY_GEOMETRY_BYTES = 8 * 1024 * 1024
 _MAX_FEATURES = 20
 
 
-def _search_geometries(geometry):
+def search_geometries(geometry):
     kind = geometry['type']
     if kind in ('Point', 'LineString', 'Polygon', 'MultiPolygon'):
         return [{'type': kind, 'coordinates': geometry['coordinates']}]
@@ -22,7 +22,7 @@ def _search_geometries(geometry):
         part_type = 'Point' if kind == 'MultiPoint' else 'LineString'
         return [{'type': part_type, 'coordinates': part} for part in geometry['coordinates']]
     if kind == 'GeometryCollection':
-        return [part for child in geometry['geometries'] for part in _search_geometries(child)]
+        return [part for child in geometry['geometries'] for part in search_geometries(child)]
     raise ValueError('unsupported geometry type')
 
 
@@ -56,10 +56,10 @@ def _resolve_geometry(uri):
     west, south, east, north = geos.extent
     if not (-180 <= west <= east <= 180 and -90 <= south <= north <= 90):
         raise ValueError('geometry coordinates are out of range')
-    geometries = _search_geometries(geometry)
+    geometries = search_geometries(geometry)
     if not geometries:
         raise ValueError('empty geometry')
-    return geometries
+    return geometry
 
 
 def resolve_feature_geometries(uris):
@@ -71,9 +71,10 @@ def resolve_feature_geometries(uris):
             continue
         try:
             resolved = _resolve_geometry(uri)
-            if len(BSON.encode({'geometries': geometries + resolved})) > _MAX_QUERY_GEOMETRY_BYTES:
+            parts = [part for feature in geometries + [resolved] for part in search_geometries(feature)]
+            if len(BSON.encode({'geometries': parts})) > _MAX_QUERY_GEOMETRY_BYTES:
                 raise ValueError('feature geometries exceed the search query size limit')
-            geometries.extend(resolved)
+            geometries.append(resolved)
         except (requests.RequestException, ValueError, KeyError, TypeError, GEOSException) as error:
             logger.warning('GeoConnex geometry unavailable for %s: %s', uri, error)
             unavailable.append(uri)

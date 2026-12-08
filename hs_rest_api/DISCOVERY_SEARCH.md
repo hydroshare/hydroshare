@@ -24,7 +24,8 @@ The index used is named `fuzzy_search`, defined in
 
 ### `filter`
 Hard constraints. A document **must** satisfy all filter clauses to appear in results.
-Filter clauses **do not contribute to score** — they are pure inclusion/exclusion gates.
+Filter clauses **do not contribute to the Atlas score** — they are pure inclusion/exclusion
+gates. Spatial relevance adds geometry-based boosts after Atlas filtering, as described below.
 
 Used for:
 - Excluding aggregation-type documents (those with no `dateCreated`)
@@ -171,6 +172,52 @@ geometry must be refreshed after deploying this normalization fix.
 After deploying a change to the index definition, rebuild the `fuzzy_search` index and
 refresh existing discovery documents with `python manage.py update_discovery_index --force`
 so they receive the normalized geometry field.
+
+### Spatial relevance
+
+With `sortBy=relevance` and a spatial rectangle or spatial feature selection, all
+matching resources are ranked by their Atlas score plus:
+
+```
+SEARCH_BOOST_SPATIAL_OVERLAP * intersection_over_union
+  + SEARCH_BOOST_SPATIAL_AREAS * matched_distinct_areas / total_distinct_areas
+```
+
+The default weights are 5 for overlap and 2 for distinct-area matches, configured
+in `hydroshare/settings.py`. Intersection-over-union is the intersection area divided
+by the combined resource and search area. This favors close spatial fits over both
+very broad coverages and tiny fragments. Areas are measured in a WGS84 cylindrical
+equal-area projection, not square longitude/latitude degrees.
+
+Selected features are separate search areas; multipart geometries still count as one
+feature. Identical areas are deduplicated and overlapping areas are unioned for the
+overlap calculation, so shared area is not counted twice. If a rectangle and spatial
+features are both selected, feature geometries are clipped to the rectangle before
+scoring, consistent with the filters' AND semantics. Empty clipped areas are ignored.
+Points and lines receive the distinct-area intersection bonus but contribute no
+artificial area overlap. Unavailable geometries receive no spatial bonus; their
+existing explicit-association fallback and warning remain in effect. Invalid resource
+geometries are logged and retain their Atlas score.
+
+The response retains its normal shape and includes the combined `score` and
+`spatialRelevance` (`overlap` from 0 to 1, `matchedAreas`, and `totalAreas`).
+Existing text relevance thresholds are applied before adding spatial boosts.
+Explicit field sorts and searches without spatial geometry retain the existing
+Atlas ranking and pagination behavior. If no selected feature geometry is available,
+the spatial path retains Atlas scores with no geometry bonus. No additional index or backfill is required
+beyond the spatial geometry field and index described above.
+
+Spatial relevance evaluates every filtered candidate **before** selecting a page;
+it does not rerank just the returned page or a capped shortlist. Only ranking fields
+and geometry are streamed, and full metadata is retrieved for the selected page.
+Memory is bounded by the requested page range. This adds work proportional to the
+number of matches on each request; narrow spatial filters reduce that cost.
+Ties are broken by document ID. Responses use signed, query-bound spatial pagination
+tokens instead of Atlas sequence tokens. Pass the last result's `paginationToken`
+to continue; invalid tokens or tokens from a different query return HTTP 400 and
+require restarting the search. A change in resolved feature geometries or their
+availability also requires restarting. As with ordinary search, concurrent resource updates
+can change the ranking between requests; the token is not a frozen snapshot.
 
 ---
 
@@ -321,7 +368,8 @@ relatively low overall.
 
 ## Pagination
 
-Pagination uses Atlas Search's `searchAfter` cursor-based approach via `paginationToken`
+Except for [spatial relevance](#spatial-relevance), pagination uses Atlas Search's
+`searchAfter` cursor-based approach via `paginationToken`
 (a `searchSequenceToken` from the previous response). This is more efficient than
 `$skip`-based pagination for deep pages and maintains consistent ordering even if
 documents are modified between requests.
@@ -353,4 +401,6 @@ All boost values and thresholds are defined in `hydroshare/settings.py`:
 | `SEARCH_BOOST_KEYWORD_FILTER`             | Additional autocomplete boost when `keyword` filter is active |
 | `SEARCH_BOOST_FUNDING_FUNDER_NAME_FILTER` | Additional autocomplete boost when `fundingFunderName` filter is active |
 | `SEARCH_BOOST_DATE_PUBLISHED`             | Flat score bonus for published resources |
+| `SEARCH_BOOST_SPATIAL_OVERLAP`            | Maximum spatial intersection-over-union bonus (default 5) |
+| `SEARCH_BOOST_SPATIAL_AREAS`              | Bonus scaled by fraction of distinct search areas matched (default 2) |
 | `SEARCH_FUZZY_MIN_TERM_LENGTH`            | Minimum term length (characters) to enable fuzzy matching |

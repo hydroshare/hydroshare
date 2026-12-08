@@ -39,6 +39,12 @@ and expand the map over the results for more room. Lookup is
 limited to the first 1,000 features; zoom in to narrow truncated results. A drawn
 rectangle remains an independent resource filter and combines with features using AND.
 
+When sorting by Relevance, spatial overlap quality and the fraction of distinct
+selected areas matched boost the existing text relevance score. Overlap uses
+intersection-over-union, so very broad coverage does not automatically rank first.
+Points and lines receive intersection credit without an area-based bonus. Explicit
+date, name, and other sort orders are unchanged.
+
 Deploy the updated `hs_discover/search_indexes/fuzzy_search.json` Atlas Search
 index definition before enabling the filter. Relations enter the discovery index
 when resource metadata is regenerated and indexed; existing records are not

@@ -6,13 +6,15 @@ from unittest_parametrize import ParametrizedTestCase, parametrize, param
 from datetime import datetime
 
 from django.conf import settings
-from django.test import SimpleTestCase
+from django.contrib.gis.geos import Polygon
+from django.test import SimpleTestCase, override_settings
 from pydantic import ValidationError
 from rest_framework import status
 from rest_framework.test import APIRequestFactory
 
 from hs_rest_api.discovery_atlas import SearchQuery, search as discovery_atlas_search
 from hs_rest_api.geoconnex_geometry import resolve_feature_geometries
+from hs_rest_api.spatial_relevance import SpatialRelevance
 
 
 class TestSearchQuery(ParametrizedTestCase):
@@ -469,6 +471,29 @@ class TestSearchQuery(ParametrizedTestCase):
 
 class TestGeoConnexGeometry(SimpleTestCase):
     @patch("hs_rest_api.geoconnex_geometry.requests.get")
+    def test_multipart_feature_keeps_one_scoring_area(self, mock_get):
+        uri = "https://geoconnex.us/ref/gages/123"
+        geometry = {"type": "MultiPoint", "coordinates": [[-111, 40], [-110, 41]]}
+        response = MagicMock(status_code=200)
+        response.iter_content.return_value = [json.dumps({
+            "type": "Feature", "properties": {"uri": uri}, "geometry": geometry,
+        }).encode()]
+        mock_get.return_value.__enter__.return_value = response
+
+        geometries, unavailable = resolve_feature_geometries([uri])
+
+        self.assertEqual(geometries, [geometry])
+        self.assertEqual(unavailable, [])
+        query = SearchQuery(
+            geospatialRelation=[uri], featureGeometries=geometries,
+            spatialFeatureMatch=True, paginationToken=None,
+        )
+        self.assertEqual(
+            [clause["geoShape"]["geometry"] for clause in query._filters[-1]["compound"]["should"]],
+            [{"type": "Point", "coordinates": [-111, 40]}, {"type": "Point", "coordinates": [-110, 41]}],
+        )
+
+    @patch("hs_rest_api.geoconnex_geometry.requests.get")
     def test_resolves_real_geometry_and_preserves_partial_failure(self, mock_get):
         uri = "https://geoconnex.us/ref/hu02/01"
         geometry = {
@@ -508,6 +533,231 @@ class TestGeoConnexGeometry(SimpleTestCase):
         self.assertEqual(geometries, [])
         self.assertEqual(unavailable, [uri])
         self.assertFalse(mock_get.call_args.kwargs["allow_redirects"])
+
+
+@override_settings(SEARCH_BOOST_SPATIAL_OVERLAP=5, SEARCH_BOOST_SPATIAL_AREAS=2)
+class TestSpatialRelevance(SimpleTestCase):
+    @staticmethod
+    def box(west, south, east, north):
+        return json.loads(Polygon.from_bbox((west, south, east, north)).geojson)
+
+    def test_intersection_over_union_penalizes_broad_and_tiny_coverages(self):
+        scorer = SpatialRelevance([], (-112, 40, -110, 42))
+        exact = scorer.measure(self.box(-112, 40, -110, 42))
+        broad = scorer.measure(self.box(-114, 40, -108, 42))
+        tiny = scorer.measure(self.box(-112, 40, -111.8, 42))
+        touching = scorer.measure(self.box(-110, 40, -109, 42))
+
+        self.assertAlmostEqual(exact["overlap"], 1)
+        self.assertAlmostEqual(broad["overlap"], 1 / 3)
+        self.assertAlmostEqual(tiny["overlap"], 0.1)
+        self.assertEqual(touching["overlap"], 0)
+        self.assertEqual(touching["matchedAreas"], 1)
+
+    def test_distinct_areas_use_union_without_double_counting(self):
+        first = self.box(-112, 40, -110, 42)
+        overlapping = self.box(-111, 40, -109, 42)
+        scorer = SpatialRelevance([first, first, overlapping], None)
+
+        metrics = scorer.measure(self.box(-112, 40, -109, 42))
+
+        self.assertEqual(metrics["totalAreas"], 2)
+        self.assertEqual(metrics["matchedAreas"], 2)
+        self.assertAlmostEqual(metrics["overlap"], 1)
+        self.assertAlmostEqual(scorer.measure(first)["overlap"], 2 / 3)
+        self.assertEqual(scorer.measure(self.box(-112, 40, -111.5, 42))["matchedAreas"], 1)
+
+    def test_bounds_clip_feature_areas_without_changing_distinct_count(self):
+        scorer = SpatialRelevance([
+            self.box(-114, 40, -111, 42),
+            self.box(-111, 40, -108, 42),
+        ], (-112, 40, -110, 42))
+
+        metrics = scorer.measure(self.box(-112, 40, -110, 42))
+
+        self.assertEqual(metrics["matchedAreas"], 2)
+        self.assertAlmostEqual(metrics["overlap"], 1)
+
+    def test_points_lines_and_unavailable_geometry_have_no_artificial_area(self):
+        scorer = SpatialRelevance([], (-112, 40, -110, 42))
+        for geometry in (
+            {"type": "Point", "coordinates": [-112, 41]},
+            {"type": "LineString", "coordinates": [[-112, 41], [-111, 41]]},
+        ):
+            with self.subTest(geometry=geometry):
+                metrics = scorer.measure(geometry)
+                self.assertEqual(metrics["matchedAreas"], 1)
+                self.assertEqual(metrics["overlap"], 0)
+        self.assertEqual(scorer.measure(None)["matchedAreas"], 0)
+        self.assertEqual(scorer.measure({"type": "Point", "coordinates": [-113, 41]})["matchedAreas"], 0)
+        point_area = SpatialRelevance([{"type": "Point", "coordinates": [-111, 41]}], None)
+        self.assertEqual(point_area.measure(self.box(-112, 40, -110, 42))["matchedAreas"], 1)
+
+    def test_area_weights_latitude_instead_of_using_square_degrees(self):
+        scorer = SpatialRelevance([], (0, 0, 2, 60))
+        equatorial = scorer.measure(self.box(0, 0, 2, 30))
+        polar = scorer.measure(self.box(0, 30, 2, 60))
+
+        self.assertGreater(equatorial["overlap"], polar["overlap"])
+        self.assertAlmostEqual(equatorial["overlap"] + polar["overlap"], 1)
+
+    def test_holes_and_antimeridian_parts_do_not_count_as_covered_area(self):
+        polygon = self.box(-112, 40, -108, 44)
+        polygon["coordinates"].append(self.box(-111, 41, -109, 43)["coordinates"][0])
+        scorer = SpatialRelevance([polygon], None)
+        self.assertEqual(scorer.measure(self.box(-110.5, 41.5, -109.5, 42.5))["matchedAreas"], 0)
+        split = {
+            "type": "MultiPolygon",
+            "coordinates": [
+                self.box(170, 10, 180, 20)["coordinates"],
+                self.box(-180, 10, -170, 20)["coordinates"],
+            ],
+        }
+        split_scorer = SpatialRelevance([split], None)
+        self.assertAlmostEqual(split_scorer.measure(split)["overlap"], 1)
+        self.assertAlmostEqual(split_scorer.measure(self.box(170, 10, 180, 20))["overlap"], 0.5)
+
+    @patch("hs_rest_api.discovery_atlas.MongoDBClient.get_discovery_collection")
+    @patch("hs_rest_api.discovery_atlas.resolve_feature_geometries")
+    def test_distinct_area_bonus_breaks_equal_overlap_ties(self, mock_resolve, mock_collection):
+        mock_resolve.return_value = ([
+            self.box(-112, 40, -110, 42), self.box(-108, 40, -106, 42),
+        ], [])
+        collection = mock_collection.return_value
+        collection.aggregate.return_value = iter([
+            {"_id": "one-area", "score": 1.0, "_spatialSearchGeometry": self.box(-112, 40, -110, 42)},
+            {"_id": "both-areas", "score": 1.0, "_spatialSearchGeometry": self.box(-112, 40, -104, 42)},
+        ])
+        collection.find.return_value = [{"_id": "one-area"}, {"_id": "both-areas"}]
+
+        response = discovery_atlas_search(APIRequestFactory().get("/discovery-atlas/search", {
+            "sortBy": "relevance", "geospatialMatch": "spatial",
+            "geospatialRelation": ["https://geoconnex.us/ref/hu02/01", "https://geoconnex.us/ref/hu02/02"],
+        }))
+
+        results = json.loads(response.content)
+        self.assertEqual([row["_id"] for row in results], ["both-areas", "one-area"])
+        self.assertAlmostEqual(results[0]["spatialRelevance"]["overlap"], 0.5)
+        self.assertAlmostEqual(results[1]["spatialRelevance"]["overlap"], 0.5)
+        self.assertAlmostEqual(results[0]["score"] - results[1]["score"], 1)
+
+    @patch("hs_rest_api.discovery_atlas.MongoDBClient.get_discovery_collection")
+    def test_explicit_sort_keeps_atlas_order_and_cursor(self, mock_collection):
+        collection = mock_collection.return_value
+        collection.aggregate.return_value.to_list.return_value = []
+        request = APIRequestFactory().get("/discovery-atlas/search", {
+            "sortBy": "dateCreated", "order": "desc", "spatialBounds": "-112,40,-110,42",
+            "paginationToken": "atlas-cursor",
+        })
+
+        response = discovery_atlas_search(request)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        stages = collection.aggregate.call_args.args[0]
+        self.assertEqual(stages[0]["$search"]["sort"], {"dateCreated": -1})
+        self.assertEqual(stages[0]["$search"]["searchAfter"], "atlas-cursor")
+        self.assertIn({"$limit": 20}, stages)
+        collection.find.assert_not_called()
+
+    @patch("hs_rest_api.discovery_atlas.MongoDBClient.get_discovery_collection")
+    def test_invalid_resource_geometry_is_logged_and_preserves_base_score(self, mock_collection):
+        collection = mock_collection.return_value
+        collection.aggregate.return_value = iter([{
+            "_id": "invalid", "score": 3.0,
+            "_spatialSearchGeometry": {
+                "type": "Polygon", "coordinates": [[[-112, 40], [-110, 42], [-112, 42], [-110, 40], [-112, 40]]],
+            },
+        }])
+        collection.find.return_value = [{"_id": "invalid"}]
+
+        with patch("hs_rest_api.spatial_relevance.logger.warning") as warning:
+            response = discovery_atlas_search(APIRequestFactory().get("/discovery-atlas/search", {
+                "sortBy": "relevance", "spatialBounds": "-112,40,-110,42",
+            }))
+
+        self.assertEqual(warning.call_args.args[1], "invalid")
+        self.assertEqual(json.loads(response.content)[0]["score"], 3.0)
+
+    @patch("hs_rest_api.discovery_atlas.MongoDBClient.get_discovery_collection")
+    def test_global_ranking_text_boost_and_query_bound_cursor(self, mock_collection):
+        candidates = [
+            {"_id": "broad", "score": 1.0, "_spatialSearchGeometry": self.box(-114, 40, -108, 42)},
+            {"_id": "exact-b", "score": 1.0, "_spatialSearchGeometry": self.box(-112, 40, -110, 42)},
+            {"_id": "exact-a", "score": 1.0, "_spatialSearchGeometry": self.box(-112, 40, -110, 42)},
+            {"_id": "text", "score": 10.0, "_spatialSearchGeometry": self.box(-114, 40, -108, 42)},
+            {"_id": "fallback", "score": 1.0},
+        ]
+        collection = mock_collection.return_value
+        collection.aggregate.side_effect = lambda stages: iter([dict(row) for row in candidates])
+        collection.find.side_effect = lambda query, projection: [
+            {"_id": identifier, "name": identifier} for identifier in query["_id"]["$in"]
+        ]
+        params = {"sortBy": "relevance", "spatialBounds": "-112,40,-110,42", "pageSize": 2}
+
+        def fetch(extra=None):
+            return discovery_atlas_search(APIRequestFactory().get(
+                "/discovery-atlas/search", {**params, **(extra or {})},
+            ))
+
+        first = json.loads(fetch().content)
+        second = json.loads(fetch({"paginationToken": first[-1]["paginationToken"]}).content)
+        third = json.loads(fetch({"paginationToken": second[-1]["paginationToken"]}).content)
+
+        self.assertEqual([row["_id"] for row in first + second + third],
+                         ["text", "exact-a", "exact-b", "broad", "fallback"])
+        self.assertEqual(first[1]["score"], 8)
+        self.assertEqual(first[1]["spatialRelevance"]["overlap"], 1)
+        self.assertNotIn("_spatialSearchGeometry", first[1])
+        self.assertEqual(first[1]["document"], [{"_id": "exact-a", "name": "exact-a"}])
+        numbered_page = json.loads(fetch({"pageNumber": 2}).content)
+        self.assertEqual([row["_id"] for row in numbered_page], ["exact-b", "broad"])
+        self.assertEqual(fetch({"paginationToken": "invalid"}).status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(fetch({
+            "paginationToken": first[-1]["paginationToken"], "spatialBounds": "-113,40,-110,42",
+        }).status_code, status.HTTP_400_BAD_REQUEST)
+        for call in collection.aggregate.call_args_list:
+            stages = call.args[0]
+            self.assertNotIn("searchAfter", stages[0]["$search"])
+            self.assertFalse(any("$limit" in stage or "$skip" in stage for stage in stages))
+
+    @patch("hs_rest_api.discovery_atlas.MongoDBClient.get_discovery_collection")
+    @patch("hs_rest_api.discovery_atlas.resolve_feature_geometries")
+    def test_feature_ranking_preserves_unavailable_association_warning(self, mock_resolve, mock_collection):
+        mock_resolve.return_value = ([self.box(-112, 40, -110, 42)], ["urn:unavailable"])
+        collection = mock_collection.return_value
+        collection.aggregate.return_value = iter([
+            {"_id": "fallback", "score": 1.0},
+            {"_id": "spatial", "score": 1.0, "_spatialSearchGeometry": self.box(-112, 40, -110, 42)},
+        ])
+        collection.find.return_value = [{"_id": "fallback"}, {"_id": "spatial"}]
+
+        response = discovery_atlas_search(APIRequestFactory().get("/discovery-atlas/search", {
+            "sortBy": "relevance", "geospatialMatch": "spatial",
+            "geospatialRelation": ["https://geoconnex.us/ref/hu02/01", "urn:unavailable"],
+        }))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response["X-GeoConnex-Geometry-Unavailable"], "1")
+        self.assertEqual([row["_id"] for row in json.loads(response.content)], ["spatial", "fallback"])
+
+        mock_resolve.return_value = ([], ["https://geoconnex.us/ref/hu02/01", "urn:unavailable"])
+        next_response = discovery_atlas_search(APIRequestFactory().get("/discovery-atlas/search", {
+            "sortBy": "relevance", "geospatialMatch": "spatial",
+            "geospatialRelation": ["https://geoconnex.us/ref/hu02/01", "urn:unavailable"],
+            "paginationToken": json.loads(response.content)[-1]["paginationToken"],
+        }))
+        self.assertEqual(next_response.status_code, status.HTTP_400_BAD_REQUEST)
+        collection.aggregate.assert_called_once()
+
+        collection.aggregate.return_value = iter([{"_id": "fallback", "score": 1.0}])
+        unavailable_response = discovery_atlas_search(APIRequestFactory().get("/discovery-atlas/search", {
+            "sortBy": "relevance", "geospatialMatch": "spatial",
+            "geospatialRelation": ["https://geoconnex.us/ref/hu02/01", "urn:unavailable"],
+        }))
+        unavailable_result = json.loads(unavailable_response.content)[0]
+        self.assertEqual(unavailable_result["score"], 1.0)
+        self.assertEqual(unavailable_result["spatialRelevance"]["totalAreas"], 0)
+        self.assertEqual(unavailable_response["X-GeoConnex-Geometry-Unavailable"], "2")
 
 
 class TestSearchEndpointUnit(SimpleTestCase):

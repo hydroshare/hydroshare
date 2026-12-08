@@ -20,7 +20,8 @@ from rest_framework.decorators import api_view
 from rest_framework import status as http_status
 
 from hs_core.hydroshare_atlas_discovery_collection import MongoDBClient
-from hs_rest_api.geoconnex_geometry import resolve_feature_geometries
+from hs_rest_api.geoconnex_geometry import resolve_feature_geometries, search_geometries
+from hs_rest_api.spatial_relevance import SpatialPaginationError, spatial_relevance_page
 
 
 _ABSOLUTE_URI = re.compile(
@@ -199,7 +200,7 @@ class SearchQuery(BaseModel):
                         'path': '_spatialSearchGeometry',
                         'relation': 'intersects',
                         'geometry': geometry,
-                    }} for geometry in self.featureGeometries
+                    }} for feature in self.featureGeometries for geometry in search_geometries(feature)
                 ]
                 if self.unresolvedGeospatialRelations:
                     matches.append({'in': {
@@ -514,6 +515,12 @@ class SearchQuery(BaseModel):
             self.spatialBounds,
         ])
 
+    @property
+    def uses_spatial_relevance(self):
+        return self.sortBy == 'relevance' and bool(
+            self.spatialBounds or (self.spatialFeatureMatch and self.geospatialRelation)
+        )
+
 
 # Convert ObjectId to string recursively
 def convert_objectid(obj):
@@ -534,7 +541,7 @@ def convert_objectid(obj):
     manual_parameters=[
         openapi.Parameter('term', openapi.IN_QUERY, description="Search term", type=openapi.TYPE_STRING),
         openapi.Parameter('sortBy', openapi.IN_QUERY, description="Field to sort by", type=openapi.TYPE_STRING,
-                          enum=["viewCount", "name", "dateCreated", "lastModified", "creatorName"]),
+                          enum=["relevance", "viewCount", "name", "dateCreated", "lastModified", "creatorName"]),
         openapi.Parameter('order', openapi.IN_QUERY, description="Sort order", type=openapi.TYPE_STRING,
                           enum=["asc", "desc"]),
         openapi.Parameter('contentType', openapi.IN_QUERY, description="Content type filter", type=openapi.TYPE_ARRAY,
@@ -628,6 +635,15 @@ def search(request):
         search_query.spatialFeatureMatch = True
         search_query.featureGeometries, unavailable = resolve_feature_geometries(search_query.geospatialRelation)
         search_query.unresolvedGeospatialRelations = unavailable
+    if search_query.uses_spatial_relevance:
+        try:
+            result = spatial_relevance_page(MongoDBClient.get_discovery_collection(), search_query)
+        except SpatialPaginationError as error:
+            return JsonResponse({'detail': str(error)}, status=http_status.HTTP_400_BAD_REQUEST)
+        response = JsonResponse(convert_objectid(result), safe=False)
+        if unavailable:
+            response['X-GeoConnex-Geometry-Unavailable'] = str(len(unavailable))
+        return response
     stages = search_query.stages
     if not search_query.paginationToken:
         stages.append({"$skip": (search_query.pageNumber - 1) * search_query.pageSize})
