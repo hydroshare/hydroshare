@@ -168,7 +168,6 @@ do
     break
   fi
 done
-echo " ready."
 
 echo " - docker exec -u postgres postgis psql -c \"REVOKE CONNECT ON DATABASE postgres FROM public;\""
 echo
@@ -291,9 +290,10 @@ docker exec hydroshare python manage.py collectstatic -v0 --noinput
 
 
 echo
-echo "  - docker restart hydroshare defaultworker"
+echo "  - docker restart hydroshare and bring up defaultworker and hs_event_s3"
 echo
-docker compose -f $DOCKER_COMPOSER_YAML_FILE up -d defaultworker hs_event_s3
+docker compose -f $DOCKER_COMPOSER_YAML_FILE up -d --no-recreate defaultworker hs_event_s3
+docker restart hydroshare
 
 # Parse arguments
 SEED_DEV_RESOURCES=false

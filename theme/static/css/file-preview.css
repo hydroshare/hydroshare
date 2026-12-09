@@ -1,0 +1,84 @@
+#file-preview-dialog .modal-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding-right: 20px;
+}
+
+#file-preview-body {
+    max-height: 70vh;
+    overflow: auto;
+    padding: 0;
+}
+
+.file-preview-message {
+    padding: 40px 20px;
+    text-align: center;
+    color: #777;
+    margin: 0;
+}
+
+.file-preview-text {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 13px;
+}
+
+.file-preview-markdown {
+    padding: 20px 25px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+}
+
+.file-preview-markdown > :first-child {
+    margin-top: 0;
+}
+
+.file-preview-markdown table {
+    display: block;
+    overflow-x: auto;
+}
+
+.file-preview-markdown img {
+    max-width: 100%;
+}
+
+.file-preview-markdown pre {
+    background: #f6f8fa;
+    overflow-x: auto;
+    overflow-wrap: normal;
+}
+
+.file-preview-markdown pre code {
+    white-space: pre;
+}
+
+.file-preview-markdown blockquote {
+    font-size: inherit;
+    color: #666;
+}
+
+.file-preview-image {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    background: #f6f6f6;
+    padding: 15px;
+    min-height: 40vh;
+}
+
+.file-preview-image img {
+    max-width: 100%;
+    max-height: calc(70vh - 30px);
+    object-fit: contain;
+}
+
+.file-preview-pdf {
+    display: block;
+    width: 100%;
+    height: 70vh;
+    border: 0;
+}
