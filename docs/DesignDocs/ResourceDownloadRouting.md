@@ -1,6 +1,6 @@
 # Design: Consolidate resource content downloads
 
-**Status:** Draft
+**Status:** Implemented; deployed-service `hsclient` smoke test pending
 **Issue:** [hydroshare#6633](https://github.com/hydroshare/hydroshare/issues/6633)
 **Related work:** Part of #6620; blocks #6622
 
@@ -39,9 +39,10 @@ The relevant implementation is in [hs_core/views/__init__.py](../../hs_core/view
 2. Make `file_download_url_mapper()` a routing-only redirect to
    `rest_download` for both regular and zipped requests. Pass the original
    `zipped` and `aggregation` query values through the existing
-   `istorage.url()` helper. `download()` is the sole authorization boundary;
-   the mapper must not deny a request based on the caller's permissions.
-   Resolving a missing resource to construct the redirect may still return 404.
+   `istorage.url()` helper using a new `S3Storage` instance. Do not fetch the
+   resource in the mapper. `download()` is the sole authorization boundary;
+   the mapper must not deny a request based on resource existence or caller
+   permissions.
 3. Remove the mapper's directory check and its zip-task/task-notification
    branch. It must not call `create_temp_zip`.
 4. Leave path interpretation and download work in `download()`. In particular,
@@ -77,8 +78,8 @@ name.
 - **Authorization and missing resources:** preserve the distinction between a
   missing resource (404) and a resource the caller cannot view (401). Exercise
   both through the canonical URL and the direct `rest_download` route.
-  The permission decision belongs to `download()`; resource lookup in the
-  mapper may still produce the missing-resource 404.
+  The mapper does not resolve or authorize the resource; these responses come
+  from `download()`.
 - **Authentication context:** the current views distinguish website task
   notifications from API JSON using request metadata. Verify that redirecting
   through `rest_download` preserves the browser session/navbar behavior and
@@ -86,7 +87,7 @@ name.
 
 ## Validation plan
 
-Add or update focused tests to cover:
+Focused tests cover:
 
 | Request | Expected result |
 |---|---|
@@ -94,7 +95,8 @@ Add or update focused tests to cover:
 | Folder through canonical URL | One async zip task from `download()`; zip is downloadable |
 | Single file with `zipped=true` | One async zip task; `download_path` is a routable rest-download URL |
 | Aggregation with `aggregation=true` | Correct aggregation zip and metadata, including aggregation paths with spaces |
-| Same cases through REST API and `hsclient` | Existing client download behavior remains functional |
+| Same cases through REST API | Existing REST download behavior remains functional |
+| `hsclient` aggregation download | Deployed-service smoke test pending |
 | Website zip download | Existing navbar notification and browser download flow remains unchanged |
 | Anonymous public / authenticated resource | Both remain supported |
 | Missing / unauthorized resource | 404 / 401 behavior remains clear and consistent |
@@ -102,6 +104,12 @@ Add or update focused tests to cover:
 Tests should also establish that the canonical mapper no longer queues
 `create_temp_zip` and that all resource download zip tasks are queued by
 `download()`.
+
+The focused local test modules passed (10 tests):
+
+```text
+docker exec hydroshare python manage.py test hs_core.tests.api.rest.test_folder_download_zip hs_core.tests.api.views.test_aggregation_zip_download --noinput
+```
 
 Run the `hsclient` compatibility check as a deployed-service smoke test; the
 repository test suite alone is not the validation for that client.
