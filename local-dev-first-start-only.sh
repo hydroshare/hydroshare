@@ -168,6 +168,7 @@ do
     break
   fi
 done
+echo " ready."
 
 echo " - docker exec -u postgres postgis psql -c \"REVOKE CONNECT ON DATABASE postgres FROM public;\""
 echo
