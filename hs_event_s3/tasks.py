@@ -9,6 +9,7 @@ django.setup()
 # Django imports must come after django.setup()
 from hs_core.models import BaseResource  # noqa: E402
 from hs_core.hydroshare.resource import delete_resource_file  # noqa: E402
+from hs_core.hydroshare.utils import resource_modified  # noqa: E402
 from hs_core.hydroshare_atlas_discovery_collection import (  # noqa: E402
     delete_file_from_catalog,
     sync_resource_in_catalog,
@@ -64,6 +65,8 @@ def process_s3_event(self, action: str, bucket: str, object_path: str, username:
         if file_created:
             resource = BaseResource.objects.get(short_id=resource_id)
             _link_s3_file_to_resource(resource, short_path)
+            # a direct S3 upload changes the resource content the same way a Django upload does
+            resource_modified(resource, username, overwrite_bag=False)
             UserQuota.objects.get(user=resource.quota_holder).data_zone_value
         else:
             user = User.objects.get(pk=user_id)
