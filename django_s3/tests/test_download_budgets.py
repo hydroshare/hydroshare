@@ -152,10 +152,13 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
     @patch("django_s3.views.get_task_user_id", return_value=None)
     @patch("django_s3.views.check_resource_type")
     @patch("django_s3.views.authorize")
-    def test_queued_zip_has_request_headers_but_no_byte_charge(
+    def test_queued_zip_charges_byte_budget_on_queue(
             self, authorize, _resource_type, _user_id, queue):
+        """Anonymous zip requests that queue new builds should charge byte budget."""
         storage = Mock()
+        resource_file = Mock(_size=5)
         resource = Mock(resource_type="CompositeResource")
+        resource.files.all.return_value = [resource_file]
         resource.get_s3_storage.return_value = storage
         resource.get_s3_path.return_value = "folder"
         resource.is_folder.return_value = True
@@ -164,10 +167,141 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
 
         response = download(self.request, "resource/data/contents/folder")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response["RateLimit-Remaining"], "1")
-        self.assertFalse(self.redis.exists(f"{self.prefix}:bytes"))
-        storage.size.assert_not_called()
+        # Charged: 5 bytes * 1.02 overhead = 5.1, rounded to 5
+        self.assertAlmostEqual(float(self.redis.hget(f"{self.prefix}:bytes", "tokens")), 4.9, places=4)
         queue.assert_called_once()
+
+    @patch("django_s3.views.create_temp_zip.apply_async")
+    @patch("django_s3.views.get_task_user_id", return_value=None)
+    @patch("django_s3.views.check_resource_type")
+    @patch("django_s3.views.authorize")
+    def test_queued_zip_returns_429_when_byte_budget_exhausted(
+            self, authorize, _resource_type, _user_id, queue):
+        """When byte budget is exhausted, zip queue request returns 429 without queueing."""
+        charge_budget("bytes", 1)  # Exhaust byte budget (capacity=10)
+
+        storage = Mock()
+        resource_file = Mock(_size=20)
+        resource = Mock(resource_type="CompositeResource")
+        resource.files.all.return_value = [resource_file]
+        resource.get_s3_storage.return_value = storage
+        resource.get_s3_path.return_value = "folder"
+        resource.is_folder.return_value = True
+        authorize.return_value = (resource, True, None)
+
+        response = download(self.request, "resource/data/contents/folder")
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response["RateLimit-Resource"], "bytes")
+        self.assertGreater(int(response["Retry-After"]), 0)
+        queue.assert_not_called()
+
+    @patch("django_s3.views.create_temp_zip.apply_async")
+    @patch("django_s3.views.get_task_user_id", return_value=None)
+    @patch("django_s3.views.check_resource_type")
+    @patch("django_s3.views.authorize")
+    def test_queued_zip_returns_413_when_oversized(
+            self, authorize, _resource_type, _user_id, queue):
+        """When single zip would exceed capacity, return 413 without queueing."""
+        storage = Mock()
+        resource_file = Mock(_size=20)
+        resource = Mock(resource_type="CompositeResource")
+        resource.files.all.return_value = [resource_file]
+        resource.get_s3_storage.return_value = storage
+        resource.get_s3_path.return_value = "folder"
+        resource.is_folder.return_value = True
+        authorize.return_value = (resource, True, None)
+
+        response = download(self.request, "resource/data/contents/folder")
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(response["RateLimit-Resource"], "bytes")
+        self.assertNotIn("Retry-After", response)
+        queue.assert_not_called()
+
+    @patch("django_s3.views.create_bag_by_s3.apply_async")
+    @patch("django_s3.views.get_resource_bag_task", return_value=None)
+    @patch("django_s3.views.get_task_user_id", return_value=None)
+    @patch("django_s3.views.pre_check_bag_flag.send")
+    @patch("django_s3.views.check_resource_type")
+    @patch("django_s3.views.authorize")
+    def test_queued_bag_charges_byte_budget_on_queue(
+            self, authorize, _resource_type, _pre_check, _user_id, get_bag_task, queue):
+        """Anonymous bag requests that queue new builds should charge byte budget."""
+        storage = Mock()
+        resource_file = Mock(_size=4)
+        resource = Mock(resource_type="GenericResource")
+        resource.files.all.return_value = [resource_file]
+        resource.get_s3_storage.return_value = storage
+        resource.bag_path = "bags/resource.zip"
+        resource.getAVU.side_effect = lambda k: True if k == "bag_modified" else None
+        resource.update_relation_meta.return_value = None
+        resource.update_download_count.return_value = None
+        resource.bag_last_downloaded = None
+        authorize.return_value = (resource, True, None)
+        queue.return_value.task_id = "task"
+
+        response = download(self.request, "bags/resource.zip")
+        self.assertEqual(response.status_code, 200)
+        # Charged: 4 bytes * 1.08 overhead = 4.32, rounded to 4
+        self.assertAlmostEqual(float(self.redis.hget(f"{self.prefix}:bytes", "tokens")), 5.68, places=4)
+        queue.assert_called_once()
+
+    @patch("django_s3.views.create_bag_by_s3.apply_async")
+    @patch("django_s3.views.get_resource_bag_task", return_value=None)
+    @patch("django_s3.views.get_task_user_id", return_value=None)
+    @patch("django_s3.views.pre_check_bag_flag.send")
+    @patch("django_s3.views.check_resource_type")
+    @patch("django_s3.views.authorize")
+    def test_queued_bag_not_charged_when_already_in_progress(
+            self, authorize, _resource_type, _pre_check, _user_id, get_bag_task, queue):
+        """Repeated bag requests while build in progress should not charge again."""
+        storage = Mock()
+        resource_file = Mock(_size=4)
+        resource = Mock(resource_type="GenericResource")
+        resource.files.all.return_value = [resource_file]
+        resource.get_s3_storage.return_value = storage
+        resource.bag_path = "bags/resource.zip"
+        resource.getAVU.side_effect = lambda k: True if k == "bag_modified" else None
+        resource.update_relation_meta.return_value = None
+        resource.update_download_count.return_value = None
+        resource.bag_last_downloaded = None
+        authorize.return_value = (resource, True, None)
+
+        # Bag build already in progress
+        get_bag_task.return_value = "existing-task-id"
+
+        response = download(self.request, "bags/resource.zip")
+        self.assertEqual(response.status_code, 200)
+        # NO byte charge since build already in progress
+        self.assertFalse(self.redis.exists(f"{self.prefix}:bytes"))
+        queue.assert_not_called()
+
+    @patch("django_s3.views.create_bag_by_s3.apply_async")
+    @patch("django_s3.views.get_resource_bag_task", return_value=None)
+    @patch("django_s3.views.get_task_user_id", return_value=None)
+    @patch("django_s3.views.pre_check_bag_flag.send")
+    @patch("django_s3.views.check_resource_type")
+    @patch("django_s3.views.authorize")
+    def test_queued_bag_returns_429_when_byte_budget_exhausted(
+            self, authorize, _resource_type, _pre_check, _user_id, get_bag_task, queue):
+        """When byte budget is exhausted, bag queue request returns 429 without queueing."""
+        charge_budget("bytes", 1)  # Exhaust byte budget
+
+        storage = Mock()
+        resource_file = Mock(_size=20)
+        resource = Mock(resource_type="GenericResource")
+        resource.files.all.return_value = [resource_file]
+        resource.get_s3_storage.return_value = storage
+        resource.bag_path = "bags/resource.zip"
+        resource.getAVU.side_effect = lambda k: True if k == "bag_modified" else None
+        resource.update_relation_meta.return_value = None
+        resource.bag_last_downloaded = None
+        authorize.return_value = (resource, True, None)
+
+        response = download(self.request, "bags/resource.zip")
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response["RateLimit-Resource"], "bytes")
+        self.assertGreater(int(response["Retry-After"]), 0)
+        queue.assert_not_called()
 
     def test_redis_failure_fails_closed_for_anonymous_only(self):
         with patch("django_s3.views.charge_budget", side_effect=ConnectionError("unavailable")), \

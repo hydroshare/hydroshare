@@ -45,6 +45,37 @@ from hs_file_types.enums import AggregationMetaFilePath
 
 logger = logging.getLogger(__name__)
 
+# Overhead factors for estimating output size of zips and bags
+# Zips: metadata for central directory, local headers, etc. (conservative ~2%)
+_ZIP_OVERHEAD_FACTOR = 1.02
+# Bags: additional manifest files, bagit.txt, etc. (conservative ~8%)
+_BAG_OVERHEAD_FACTOR = 1.08
+# Maximum estimated output size to prevent DoS (500GB)
+_MAX_ESTIMATED_SIZE = 500 * 1024 * 1024 * 1024
+
+
+def _estimate_resource_output_size(resource):
+    """Estimate output size for zip/bag builds by summing ResourceFile sizes.
+
+    Returns the sum of all ResourceFile._size values for the resource,
+    or 0 if no files have positive sizes.
+
+    Args:
+        resource: BaseResource instance
+
+    Returns:
+        Total size in bytes of all files in the resource with positive _size values.
+    """
+    total_size = 0
+    for resource_file in resource.files.all():
+        if resource_file._size > 0:
+            total_size += resource_file._size
+            # Clamp to prevent integer overflow
+            if total_size > _MAX_ESTIMATED_SIZE:
+                total_size = _MAX_ESTIMATED_SIZE
+                break
+    return total_size
+
 
 def download(request, path, use_async=True,
              *args, **kwargs):
@@ -204,6 +235,19 @@ def _download(request, path, use_async, budget, *args, **kwargs):
     if is_zip_request:
         download_path = '/django_s3/rest_download/' + output_path
         if use_async:
+            # Charge byte budget for new async zip builds (anonymous users only)
+            if budget is not None:
+                total_size = _estimate_resource_output_size(res)
+                estimated_output_size = int(total_size * _ZIP_OVERHEAD_FACTOR)
+                try:
+                    zip_budget = charge_budget("bytes", estimated_output_size)
+                except RedisError:
+                    return unavailable_response()
+                if zip_budget.result:
+                    response = zip_budget.rejection()
+                    zip_budget.add_headers(response)
+                    return response
+
             user_id = get_task_user_id(request)
             task = create_temp_zip.apply_async((res_id, s3_path, s3_output_path,
                                                 aggregation_name, is_sf_request))
@@ -220,6 +264,19 @@ def _download(request, path, use_async, budget, *args, **kwargs):
                 return JsonResponse(task_dict)
 
         else:  # synchronous creation of download
+            # Charge byte budget for sync zip builds (anonymous users only)
+            if budget is not None:
+                total_size = _estimate_resource_output_size(res)
+                estimated_output_size = int(total_size * _ZIP_OVERHEAD_FACTOR)
+                try:
+                    zip_budget = charge_budget("bytes", estimated_output_size)
+                except RedisError:
+                    return unavailable_response()
+                if zip_budget.result:
+                    response = zip_budget.rejection()
+                    zip_budget.add_headers(response)
+                    return response
+
             ret_status = create_temp_zip(res_id, s3_path, s3_output_path,
                                          aggregation_name=aggregation_name, sf_zip=is_sf_request)
             if not ret_status:
@@ -259,6 +316,20 @@ def _download(request, path, use_async, budget, *args, **kwargs):
                 task_id = get_resource_bag_task(res_id)
                 user_id = get_task_user_id(request)
                 if not task_id:
+                    # Charge byte budget for new async bag builds (anonymous users only)
+                    # Only charge if creating a new bag, not for existing builds in progress
+                    if budget is not None:
+                        total_size = _estimate_resource_output_size(res)
+                        estimated_output_size = int(total_size * _BAG_OVERHEAD_FACTOR)
+                        try:
+                            bag_budget = charge_budget("bytes", estimated_output_size)
+                        except RedisError:
+                            return unavailable_response()
+                        if bag_budget.result:
+                            response = bag_budget.rejection()
+                            bag_budget.add_headers(response)
+                            return response
+
                     # create the bag
                     task = create_bag_by_s3.apply_async((res_id, ))
                     task_id = task.task_id
@@ -275,7 +346,7 @@ def _download(request, path, use_async, budget, *args, **kwargs):
                                                                     username=user_id)
                         return JsonResponse(task_dict)
                 else:
-                    # bag creation has already started
+                    # bag creation has already started - do NOT charge again
                     if api_request:
                         return JsonResponse({
                             'bag_status': 'Not ready',
@@ -286,6 +357,19 @@ def _download(request, path, use_async, budget, *args, **kwargs):
                                                                     username=user_id)
                         return JsonResponse(task_dict)
             else:
+                # Charge byte budget for sync bag builds (anonymous users only)
+                if budget is not None:
+                    total_size = _estimate_resource_output_size(res)
+                    estimated_output_size = int(total_size * _BAG_OVERHEAD_FACTOR)
+                    try:
+                        bag_budget = charge_budget("bytes", estimated_output_size)
+                    except RedisError:
+                        return unavailable_response()
+                    if bag_budget.result:
+                        response = bag_budget.rejection()
+                        bag_budget.add_headers(response)
+                        return response
+
                 ret_status = create_bag_by_s3(res_id)
                 if not ret_status:
                     content_msg = "Bag cannot be created successfully. Check log for details."
