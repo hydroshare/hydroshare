@@ -299,6 +299,15 @@ CACHES = {
     }
 }
 
+# Anonymous download budgets use Redis shared by all web instances.
+# Refill rates are expressed in requests/second and bytes/second, respectively.
+ANONYMOUS_DOWNLOAD_BUDGETS = {
+    "requests": {"capacity": 2700, "refill_rate": 2700 / 3600},
+    "bytes": {"capacity": 1_000_000_000_000, "refill_rate": 100_000_000_000 / 3600},
+}
+ANONYMOUS_DOWNLOAD_REDIS_URL = None  # None uses the default Redis cache location.
+ANONYMOUS_DOWNLOAD_BUDGET_KEY_PREFIX = "dl:anon"
+
 # URL prefix for static files.
 # Example: "http://media.lawrence.com/static/"
 
