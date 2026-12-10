@@ -1,6 +1,5 @@
 import logging
 import os
-import time
 
 import django
 
@@ -18,7 +17,6 @@ from hs_core.hydroshare_atlas_discovery_collection import (  # noqa: E402
 from hs_core.views.utils import link_s3_file_to_django  # noqa: E402
 from django_s3.storage import S3Storage  # noqa: E402
 from django.contrib.auth.models import User  # noqa: E402
-from django.core.cache import cache  # noqa: E402
 from theme.models import UserQuota  # noqa: E402
 
 from hs_event_s3.celery_app import celery_app  # noqa: E402
@@ -31,76 +29,6 @@ _storage = S3Storage()
 
 def _link_s3_file_to_resource(resource, short_path: str):
     link_s3_file_to_django(resource, short_path)
-
-
-# A resource's system_metadata.json is rewritten once file uploads to it have been quiet for
-# SYSTEM_METADATA_WRITE_DELAY seconds (each upload resets the wait). This matters for bulk uploads made
-# directly to S3 (e.g. hsclient, aws cli) bypassing Django, which fire one event per object:
-# system_metadata.json rewrite (and the downstream discovery reindex it triggers) happens once per batch
-# rather than one per file. To keep a long-running upload from postponing the write indefinitely,
-# it happens at most SYSTEM_METADATA_WRITE_MAX_DELAY seconds after the first upload of the batch.
-SYSTEM_METADATA_WRITE_DELAY = 10
-SYSTEM_METADATA_WRITE_MAX_DELAY = 300
-# the timeout only guards against a lost task leaving the keys behind
-_SYSTEM_METADATA_WRITE_KEY_TIMEOUT = SYSTEM_METADATA_WRITE_MAX_DELAY + SYSTEM_METADATA_WRITE_DELAY * 6
-
-
-def _system_metadata_write_pending_key(resource_id: str) -> str:
-    """Cache key holding the time of the batch's first upload, present while a write task is pending."""
-    return f"hs_event_s3.system_metadata_write_pending.{resource_id}"
-
-
-def _system_metadata_last_upload_key(resource_id: str) -> str:
-    """Cache key holding the time of the most recent upload to the resource."""
-    return f"hs_event_s3.system_metadata_last_upload.{resource_id}"
-
-
-def schedule_system_metadata_write(resource_id: str):
-    """Schedule a delayed rewrite of the resource's system_metadata.json, or postpone the pending one."""
-    now = time.time()
-    # record the upload first: a pending task that sees it reschedules itself instead of writing
-    cache.set(_system_metadata_last_upload_key(resource_id), now, timeout=_SYSTEM_METADATA_WRITE_KEY_TIMEOUT)
-    # cache.add is atomic (Redis SET NX), so only the batch's first upload queues a task
-    pending_key = _system_metadata_write_pending_key(resource_id)
-    if cache.add(pending_key, now, timeout=_SYSTEM_METADATA_WRITE_KEY_TIMEOUT):
-        try:
-            write_system_metadata.apply_async(args=[resource_id], countdown=SYSTEM_METADATA_WRITE_DELAY)
-        except Exception:
-            # don't leave the flag behind, or the retried event would skip scheduling the write
-            cache.delete(pending_key)
-            raise
-
-
-@celery_app.task(name="hs_event_s3.tasks.write_system_metadata")
-def write_system_metadata(resource_id: str):
-    """Rewrite the resource's system_metadata.json (scheduled by schedule_system_metadata_write).
-
-    If files were uploaded within the last SYSTEM_METADATA_WRITE_DELAY seconds, the write is postponed
-    (up to SYSTEM_METADATA_WRITE_MAX_DELAY seconds after the batch's first upload).
-    """
-    pending_key = _system_metadata_write_pending_key(resource_id)
-    first_upload = cache.get(pending_key)
-    last_upload = cache.get(_system_metadata_last_upload_key(resource_id))
-    if first_upload is not None and last_upload is not None:
-        write_at = min(last_upload + SYSTEM_METADATA_WRITE_DELAY, first_upload + SYSTEM_METADATA_WRITE_MAX_DELAY)
-        wait = write_at - time.time()
-        if wait > 0:
-            try:
-                write_system_metadata.apply_async(args=[resource_id], countdown=wait)
-                return
-            except Exception:
-                # couldn't postpone; write now rather than leave the batch without a pending write
-                logger.exception(f"Failed to postpone system metadata write for resource {resource_id}")
-
-    # clear the pending flag before writing: files linked from now on schedule a new write, and files
-    # linked before now are included in this one
-    cache.delete(pending_key)
-    try:
-        resource = BaseResource.objects.get(short_id=resource_id)
-    except BaseResource.DoesNotExist:
-        logger.info(f"Resource {resource_id} no longer exists, skipping system metadata write")
-        return
-    resource.write_system_metadata_json_file()
 
 
 @celery_app.task(
@@ -138,11 +66,10 @@ def process_s3_event(self, action: str, bucket: str, object_path: str, username:
             resource = BaseResource.objects.get(short_id=resource_id)
             _link_s3_file_to_resource(resource, short_path)
             # a direct S3 upload changes the resource content the same way a Django upload does
+            # resource_modified updates the modified date, whose save signal rewrites the metadata JSON files,
+            # keeping the schema.org distribution (content size) in system_metadata.json current
             resource_modified(resource, username, overwrite_bag=False)
             UserQuota.objects.get(user=resource.quota_holder).data_zone_value
-            # keep the schema.org distribution (content size) in system metadata current. Deletes don't
-            # need this: delete_resource_file -> resource_modified already rewrites the metadata files.
-            schedule_system_metadata_write(resource_id)
         else:
             user = User.objects.get(pk=user_id)
             logger.info(f"Deleting file {short_path} for resource {resource_id}")
