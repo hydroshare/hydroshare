@@ -48,9 +48,11 @@ gcloud run jobs execute hs-prod-cloud-native-collectstatic \
 
 <!-- Update the checklist as items are completed -->
 ### Production Deployment
-- [ ] Retag if needed (for example if it was tagged as an "rc-")
-  * Add a tag in the [Cloud Artifact Registry](https://console.cloud.google.com/artifacts/docker/hydroshare-403701/us-central1/hydroshare/hydroshare?project=hydroshare-403701)![alt text](cloud_tag.png) or using `gcloud artifacts docker tags add us-central1-docker.pkg.dev/hydroshare-403701/hydroshare/hydroshare:old-tag us-central1-docker.pkg.dev/hydroshare-403701/hydroshare/hydroshare:new-tag`
-  * Also add a tag in the Hydroshare repository if it hasn't been added yet, for example: `git tag 3.9.0 <rc_commit_hash> && git push origin 3.9.0`
+- [ ] Add a tag in the Hydroshare repository if it hasn't been added yet, for example: `git tag 3.9.0 <rc_commit_hash> && git push origin 3.9.0`
+- [ ] Build and push relevant images from your git tag (beta and prod use separate registries currently):
+```
+scripts/build-images.sh prod X.X.X all  # Or specify specific images to build
+```
 - [ ] Make any manual changes to the terraform identified in beta
 - [ ] Deploy to Production
   - [ ] Update image tags in Platform Recipes: hydroshare/infrastructure/cloud-native/prod/terraform.tfvars
