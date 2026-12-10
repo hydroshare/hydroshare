@@ -2,6 +2,9 @@
 
 """
 Prevent web-crawlers from crawling development sites via robots.txt
+
+Note: This command is only called during local development setup (local-dev-first-start-only.sh).
+Cloud deployments rely solely on the RobotsIndexMiddleware's X-Robots-Tag: noindex header.
 """
 
 from django.core.management.base import BaseCommand
@@ -19,7 +22,11 @@ class Command(BaseCommand):
         parser.add_argument('disallowed_urls', nargs='*', type=str)
 
     def handle(self, *args, **options):
-        if settings.ROBOTS_NOINDEX_HTML:
+        if not settings.ROBOTS_INDEX_HTML:
+            # When NOT indexing (beta/dev environment), remove the blanket "Disallow: /"
+            # This allows crawlers to visit pages so they can see the middleware's
+            # X-Robots-Tag: noindex header, which prevents indexing while still allowing
+            # crawlers to understand the site structure.
             root_urls = Url.objects.filter(pattern="/")
             rules = Rule.objects.filter(
                 sites__in=Site.objects.all(), disallowed__in=root_urls

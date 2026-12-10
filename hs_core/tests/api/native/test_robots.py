@@ -7,7 +7,7 @@ from django.http import HttpResponse
 from django.test import RequestFactory, SimpleTestCase, TestCase as DjangoTestCase, override_settings
 from robots.models import Rule, Url
 
-from hs_core.middleware import RobotsNoIndexMiddleware
+from hs_core.middleware import RobotsIndexMiddleware
 from hs_core.robots import RobotFilter
 
 
@@ -54,21 +54,21 @@ class TestRobots(TestCase):
             self.assertTrue(request.is_human == is_human)
 
 
-class TestRobotsNoIndexMiddleware(SimpleTestCase):
+class TestRobotsIndexMiddleware(SimpleTestCase):
 
-    @override_settings(ROBOTS_NOINDEX_HTML=True)
+    @override_settings(ROBOTS_INDEX_HTML=False)
     def test_adds_noindex_to_html_pages(self):
         request = RequestFactory().get("/resource/example/")
         response = HttpResponse()
-        middleware = RobotsNoIndexMiddleware(lambda request: response)
+        middleware = RobotsIndexMiddleware(lambda request: response)
 
         result = middleware.process_response(request, response)
 
         self.assertEqual(result["X-Robots-Tag"], "noindex")
 
-    @override_settings(ROBOTS_NOINDEX_HTML=True)
+    @override_settings(ROBOTS_INDEX_HTML=False)
     def test_leaves_api_and_non_html_responses_unchanged(self):
-        middleware = RobotsNoIndexMiddleware(lambda request: HttpResponse())
+        middleware = RobotsIndexMiddleware(lambda request: HttpResponse())
         cases = [
             ("/hsapi/resource/", "text/html"),
             ("/hsapi2/resource/", "text/html"),
@@ -83,11 +83,11 @@ class TestRobotsNoIndexMiddleware(SimpleTestCase):
                 result = middleware.process_response(request, response)
                 self.assertNotIn("X-Robots-Tag", result)
 
-    @override_settings(ROBOTS_NOINDEX_HTML=False)
-    def test_does_not_add_noindex_when_disabled(self):
+    @override_settings(ROBOTS_INDEX_HTML=True)
+    def test_does_not_add_noindex_when_indexing_is_enabled(self):
         request = RequestFactory().get("/resource/example/")
         response = HttpResponse()
-        middleware = RobotsNoIndexMiddleware(lambda request: response)
+        middleware = RobotsIndexMiddleware(lambda request: response)
 
         result = middleware.process_response(request, response)
 
@@ -110,7 +110,7 @@ class TestPreventWebCrawlingCommand(DjangoTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Sitemap:")
 
-    @override_settings(ROBOTS_NOINDEX_HTML=True)
+    @override_settings(ROBOTS_INDEX_HTML=False)
     def test_removes_root_disallow_and_keeps_specific_rules(self):
         site = Site.objects.create(domain="beta.example.org", name="Beta")
         root_url = Url.objects.create(pattern="/")

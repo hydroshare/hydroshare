@@ -33,16 +33,14 @@ class HSClientMiddleware(MiddlewareMixin):
         return response
 
 
-class RobotsNoIndexMiddleware(MiddlewareMixin):
-    """Keep HTML pages out of search indexes when enabled by deployment config."""
-
-    EXCLUDED_PATH_PREFIXES = ("/hsapi/", "/hsapi2/", "/django_s3/")
+class RobotsIndexMiddleware(MiddlewareMixin):
+    """Keep HTML pages out of search indexes unless indexing is enabled by deployment config."""
 
     def process_response(self, request, response):
-        if not settings.ROBOTS_NOINDEX_HTML:
+        if settings.ROBOTS_INDEX_HTML:
             return response
 
-        if request.path.startswith(self.EXCLUDED_PATH_PREFIXES):
+        if request.path.startswith(settings.ROBOTS_EXCLUDED_PATHS):
             return response
 
         content_type = response.get("Content-Type", "").split(";", 1)[0].strip().lower()
