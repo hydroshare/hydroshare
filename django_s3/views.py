@@ -6,7 +6,9 @@ import os
 import uuid
 from uuid import uuid4
 
+from redis.exceptions import RedisError
 from smart_open import open
+from django_s3.download_budgets import charge_budget, unavailable_response
 from django_s3.storage import S3Storage
 from django_s3.utils import bucket_and_zone
 from django_tus.views import TusUpload
@@ -26,6 +28,8 @@ from django.utils.decorators import method_decorator
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status
 from rest_framework.decorators import api_view
+from rest_framework.exceptions import APIException
+from rest_framework.views import exception_handler
 
 from hs_core.exceptions import QuotaException
 from hs_core.hydroshare.resource import check_resource_type
@@ -44,6 +48,27 @@ logger = logging.getLogger(__name__)
 
 def download(request, path, use_async=True,
              *args, **kwargs):
+    budget = None
+    if not request.user.is_authenticated:
+        try:
+            budget = charge_budget("requests", 1)
+        except RedisError:
+            return unavailable_response()
+        if budget.result:
+            return budget.rejection()
+
+    try:
+        response = _download(request, path, use_async, budget, *args, **kwargs)
+    except APIException as exc:
+        response = exception_handler(exc, {})
+        if response is None:
+            raise
+    if budget is not None and "RateLimit-Limit" not in response:
+        budget.add_headers(response)
+    return response
+
+
+def _download(request, path, use_async, budget, *args, **kwargs):
     """ perform a download request, either asynchronously or synchronously
 
     :param request: the request object.
@@ -302,6 +327,13 @@ def download(request, path, use_async=True,
     # retrieve file size to set up Content-Length header
     # TODO: standardize this to make it less brittle
     flen = istorage.size(s3_output_path)
+    if budget is not None:
+        try:
+            byte_budget = charge_budget("bytes", flen)
+        except RedisError:
+            return unavailable_response()
+        if byte_budget.result:
+            return byte_budget.rejection()
     # this logs the download request in the tracking system
     if is_bag_download:
         pre_download_resource.send(sender=resource_cls, resource=res, request=request)
@@ -328,6 +360,11 @@ def download(request, path, use_async=True,
 def rest_download(request, path, *args, **kwargs):
     # need to have a separate view function just for REST API call
     return download(request, path, rest_call=True, *args, **kwargs)
+
+
+@api_view(['GET'])
+def website_download(request, path, *args, **kwargs):
+    return download(request, path, *args, **kwargs)
 
 
 @swagger_auto_schema(method='get', auto_schema=None)
