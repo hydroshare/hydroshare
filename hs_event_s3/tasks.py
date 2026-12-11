@@ -66,6 +66,8 @@ def process_s3_event(self, action: str, bucket: str, object_path: str, username:
             resource = BaseResource.objects.get(short_id=resource_id)
             _link_s3_file_to_resource(resource, short_path)
             # a direct S3 upload changes the resource content the same way a Django upload does
+            # resource_modified updates the modified date, whose save signal rewrites the metadata JSON files,
+            # keeping the schema.org distribution (content size) in system_metadata.json current
             resource_modified(resource, username, overwrite_bag=False)
             UserQuota.objects.get(user=resource.quota_holder).data_zone_value
         else:
