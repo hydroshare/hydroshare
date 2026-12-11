@@ -548,6 +548,14 @@ def current_site_url():
     return url
 
 
+def request_site_url(request):
+    """Returns the fully qualified URL (no trailing slash) for the current site, using the
+    scheme (http or https) that the request arrived with."""
+    from django.contrib.sites.models import Site
+    scheme = 'https' if request.is_secure() else 'http'
+    return '%s://%s' % (scheme, Site.objects.get_current().domain)
+
+
 def get_file_mime_type(file_name):
     # TODO: looks like the mimetypes module can't find all mime types
     # We may need to user the python magic module instead

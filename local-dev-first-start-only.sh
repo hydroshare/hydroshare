@@ -236,11 +236,6 @@ echo
 docker exec hydroshare python manage.py migrate --fake-initial --noinput
 
 echo
-echo "  - docker exec hydroshare python manage.py prevent_web_crawling"
-echo
-docker exec hydroshare python manage.py prevent_web_crawling
-
-echo
 echo "  - docker exec hydroshare python manage.py fix_permissions"
 echo
 docker exec hydroshare python manage.py fix_permissions

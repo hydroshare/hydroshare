@@ -41,6 +41,18 @@ from rest_framework.parsers import MultiPartParser
 
 logger = logging.getLogger(__name__)
 
+# API documentation text for endpoints that redirect to a download. The 429 is returned by
+# the request that the endpoint redirects to, so the description says so.
+DOWNLOAD_REDIRECT_NOTE = (
+    "This endpoint redirects to the download. The request it redirects to "
+    "may return HTTP 429 during periods of high download traffic."
+)
+DOWNLOAD_RATE_LIMITED_RESPONSE = (
+    "Anonymous downloads may be refused during periods of high download traffic. "
+    "Wait for the number of seconds in the Retry-After header before retrying, "
+    "or sign in to remove the limit."
+)
+
 
 # Mixins
 class ResourceFileToListItemMixin(object):
@@ -137,8 +149,9 @@ class ResourceReadUpdateDelete(generics.RetrieveUpdateDestroyAPIView):
 
     allowed_methods = ('GET', 'PUT', 'DELETE')
 
-    @swagger_auto_schema(operation_description="Get a resource in zipped BagIt format",
-                         responses={200: serializers.TaskStatusSerializer})
+    @swagger_auto_schema(operation_description="Get a resource in zipped BagIt format. " + DOWNLOAD_REDIRECT_NOTE,
+                         responses={200: serializers.TaskStatusSerializer,
+                                    429: DOWNLOAD_RATE_LIMITED_RESPONSE})
     def get(self, request, pk):
         res, _, _ = view_utils.authorize(request, pk,
                                          needed_permission=ACTION_TO_AUTHORIZE.VIEW_RESOURCE)
@@ -384,6 +397,9 @@ class ScienceMetadataRetrieveUpdate(APIView):
 
     allowed_methods = ('GET', 'PUT')
 
+    @swagger_auto_schema(operation_description="Get the science metadata of a resource as an XML document. "
+                                               "{}".format(DOWNLOAD_REDIRECT_NOTE),
+                         responses={429: DOWNLOAD_RATE_LIMITED_RESPONSE})
     def get(self, request, pk):
         view_utils.authorize(request, pk, needed_permission=ACTION_TO_AUTHORIZE.VIEW_METADATA)
 
@@ -485,6 +501,9 @@ class ResourceMapRetrieve(APIView):
     """
     allowed_methods = ('GET',)
 
+    @swagger_auto_schema(operation_description="Get the resource map of a resource as an XML document. "
+                                               "{}".format(DOWNLOAD_REDIRECT_NOTE),
+                         responses={429: DOWNLOAD_RATE_LIMITED_RESPONSE})
     def get(self, request, pk):
         view_utils.authorize(request, pk, needed_permission=ACTION_TO_AUTHORIZE.VIEW_METADATA)
 
@@ -571,6 +590,8 @@ class ResourceFileCRUD(APIView):
             request.FILES.update(old_file_data)
         return request
 
+    @swagger_auto_schema(operation_description="Get a resource file. " + DOWNLOAD_REDIRECT_NOTE,
+                         responses={429: DOWNLOAD_RATE_LIMITED_RESPONSE})
     def get(self, request, pk, pathname):
         resource, _, _ = view_utils.authorize(
             request, pk,
