@@ -2,6 +2,7 @@ import logging
 from typing import Optional
 
 from fastapi import APIRouter
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from api.celery_app import celery_app
@@ -22,7 +23,7 @@ class S3Event(BaseModel):
 
 @router.post("/event/", status_code=204)
 async def receive_s3_event(event: S3Event):
-    """Receive notification of a completed S3 write or delete from hs-s3-proxy.
+    """Receive notifications of S3 mutations and resource-content downloads.
 
     Dispatches directly to the hs_event_s3 Celery worker for Django-side
     processing (metadata updates, cache invalidation, bag/zip jobs, etc.).
@@ -32,6 +33,23 @@ async def receive_s3_event(event: S3Event):
         f"bucket={event.bucket}, object={event.object_path}, "
         f"user={event.username} (id={event.user_id})"
     )
+    if event.action == "s3:GetObject":
+        await run_in_threadpool(
+            celery_app.send_task,
+            "hs_event_s3.tasks.record_s3_download",
+            kwargs={
+                "action": event.action,
+                "bucket": event.bucket,
+                "object_path": event.object_path,
+                "username": event.username,
+                "user_id": event.user_id,
+            },
+            queue="s3_events",
+            ignore_result=True,
+            retry=False,
+        )
+        return
+
     celery_app.send_task(
         "hs_event_s3.tasks.process_s3_event",
         kwargs={
@@ -40,7 +58,7 @@ async def receive_s3_event(event: S3Event):
             "object_path": event.object_path,
             "username": event.username,
             "user_id": event.user_id,
-            "zone": event.zone
+            "zone": event.zone,
         },
         queue="s3_events",
     )
