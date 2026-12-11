@@ -1,8 +1,10 @@
 import base64
 import concurrent.futures
 import datetime
+import json
 import uuid
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser, User
@@ -14,7 +16,7 @@ from redis.exceptions import ConnectionError, ResponseError
 from rest_framework.exceptions import NotFound
 
 from django_s3.download_budgets import BudgetResult, _redis_client, charge_budget
-from django_s3.views import _charge_build_byte_budget, download, rest_download, website_download
+from django_s3.views import _charge_build_byte_budget, download, rest_download, website_download, download_verify
 
 
 class BuildByteBudgetTests(SimpleTestCase):
@@ -234,8 +236,8 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
 
         response = download(self.request, "resource/data/contents/folder")
         self.assertEqual(response.status_code, 200)
-        # Charged: 5 bytes * 1.02 overhead = 5.1, rounded to 5
-        self.assertAlmostEqual(float(self.redis.hget(f"{self.prefix}:bytes", "tokens")), 4.9, places=4)
+        # The estimate is truncated to an integer.
+        self.assertAlmostEqual(float(self.redis.hget(f"{self.prefix}:bytes", "tokens")), 5, places=4)
         queue.assert_called_once()
 
     @patch("django_s3.views.create_temp_zip.apply_async")
@@ -245,11 +247,11 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
     def test_queued_zip_returns_429_when_byte_budget_exhausted(
             self, authorize, _resource_type, _user_id, queue):
         """When byte budget is exhausted, zip queue request returns 429 without queueing."""
-        charge_budget("bytes", 1)  # Exhaust byte budget (capacity=10)
+        charge_budget("bytes", 2)  # Leave fewer tokens than the build requires.
 
         storage = Mock()
         resource = Mock(resource_type="CompositeResource")
-        resource.size = 20  # Use resource.size property
+        resource.size = 9
         resource.get_s3_storage.return_value = storage
         resource.get_s3_path.return_value = "folder"
         resource.is_folder.return_value = True
@@ -305,8 +307,8 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
 
         response = download(self.request, "bags/resource.zip")
         self.assertEqual(response.status_code, 200)
-        # Charged: 4 bytes * 1.08 overhead = 4.32, rounded to 4
-        self.assertAlmostEqual(float(self.redis.hget(f"{self.prefix}:bytes", "tokens")), 5.68, places=4)
+        # The estimate is truncated to an integer.
+        self.assertAlmostEqual(float(self.redis.hget(f"{self.prefix}:bytes", "tokens")), 6, places=4)
         queue.assert_called_once()
 
     @patch("django_s3.views.create_bag_by_s3.apply_async")
@@ -347,11 +349,11 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
     def test_queued_bag_returns_429_when_byte_budget_exhausted(
             self, authorize, _resource_type, _pre_check, _user_id, get_bag_task, queue):
         """When byte budget is exhausted, bag queue request returns 429 without queueing."""
-        charge_budget("bytes", 1)  # Exhaust byte budget
+        charge_budget("bytes", 2)  # Leave fewer tokens than the build requires.
 
         storage = Mock()
         resource = Mock(resource_type="GenericResource")
-        resource.size = 20  # Use resource.size property
+        resource.size = 9
         resource.get_s3_storage.return_value = storage
         resource.bag_path = "bags/resource.zip"
         resource.getAVU.side_effect = lambda k: True if k == "bag_modified" else None
@@ -446,3 +448,245 @@ class DownloadAuthenticationTests(BudgetTestMixin, TestCase):
                         self.assertEqual(response.status_code, 204)
             self.assertEqual(inner.call_count, 16)
         backend.get_or_create_user.assert_called_with("keycloak-token", None, None)
+
+
+class RecaptchaBypassTests(BudgetTestMixin, SimpleTestCase):
+    """Tests for reCAPTCHA token bypass of budget checks."""
+
+    def setUp(self):
+        super().setUp()
+        self.request = RequestFactory().get("/django_s3/rest_download/resource/data/contents/file")
+        self.request.user = AnonymousUser()
+
+    @patch("django_s3.views.verify_recaptcha_token")
+    @patch("django_s3.views.authorize")
+    @patch("django_s3.views.check_resource_type")
+    def test_valid_recaptcha_token_bypasses_request_budget(self, _resource_type, authorize, verify_token):
+        """A valid reCAPTCHA token should skip budget checks."""
+        storage = Mock()
+        storage.exists.return_value = True
+        storage.size.return_value = 5
+        storage.signed_url.return_value = "https://example.com/signed"
+        resource = Mock(resource_type="CompositeResource")
+        resource.get_s3_storage.return_value = storage
+        resource.get_s3_path.return_value = "file"
+        resource.is_folder.return_value = False
+        authorize.return_value = (resource, True, None)
+        verify_token.return_value = Mock(valid=True)
+
+        # Exhaust request budget
+        charge_budget("requests", 2)
+
+        # Request with valid token should still succeed
+        self.request.META["HTTP_X_RECAPTCHA_TOKEN"] = "valid-token"
+        response = download(self.request, "resource/data/contents/file")
+        self.assertEqual(response.status_code, 302)
+        verify_token.assert_called_once_with("valid-token")
+
+    @patch("django_s3.views.verify_recaptcha_token")
+    @patch("django_s3.views.authorize")
+    def test_invalid_recaptcha_token_does_not_bypass(self, authorize, verify_token):
+        """An invalid reCAPTCHA token should not bypass budget checks."""
+        storage = Mock()
+        resource = Mock(resource_type="CompositeResource")
+        resource.get_s3_storage.return_value = storage
+        authorize.return_value = (resource, True, None)
+        verify_token.return_value = Mock(valid=False)
+
+        # Exhaust request budget
+        charge_budget("requests", 2)
+
+        # Request with invalid token should still be rejected
+        self.request.META["HTTP_X_RECAPTCHA_TOKEN"] = "invalid-token"
+        response = download(self.request, "resource/data/contents/file")
+        self.assertEqual(response.status_code, 429)
+
+    @patch("django_s3.views.create_temp_zip.apply_async")
+    @patch("django_s3.views.get_or_create_task_notification")
+    @patch("django_s3.views.get_task_user_id", return_value="")
+    @patch("django_s3.views.check_resource_type")
+    @patch("django_s3.views.authorize")
+    @patch("django_s3.views.charge_budget")
+    @patch("django_s3.views.verify_recaptcha_token")
+    def test_verified_zip_retry_skips_budgets(
+            self, verify, charge, authorize, _resource_type, _user, notification, queue):
+        resource = Mock(resource_type="CompositeResource", size=5)
+        resource.is_folder.return_value = True
+        resource.get_s3_path.return_value = "folder"
+        authorize.return_value = (resource, True, None)
+        verify.return_value.valid = True
+        queue.return_value.task_id = "task"
+        notification.return_value = {"id": "task"}
+        self.request.META["HTTP_X_REQUESTED_WITH"] = "XMLHttpRequest"
+        self.request.META["HTTP_X_RECAPTCHA_TOKEN"] = "valid-token"
+        response = download(self.request, "resource/data/contents/folder")
+        self.assertEqual(json.loads(response.content)["id"], "task")
+        charge.assert_not_called()
+        queue.assert_called_once()
+
+    @patch("django_s3.views.verify_recaptcha_token")
+    def test_token_from_header_takes_priority(self, verify_token):
+        """X-Recaptcha-Token header should be checked first."""
+        from django_s3.views import _get_recaptcha_token
+
+        request = RequestFactory().get("/path?recaptcha_token=query-token")
+        request.META["HTTP_X_RECAPTCHA_TOKEN"] = "header-token"
+
+        token = _get_recaptcha_token(request)
+        self.assertEqual(token, "header-token")
+
+    @patch("django_s3.views.verify_recaptcha_token")
+    def test_token_from_query_param_fallback(self, verify_token):
+        """recaptcha_token query parameter should be used if no header."""
+        from django_s3.views import _get_recaptcha_token
+
+        request = RequestFactory().get("/path?recaptcha_token=query-token")
+
+        token = _get_recaptcha_token(request)
+        self.assertEqual(token, "query-token")
+
+    def test_browser_request_detection(self):
+        """Browser navigation does not require a CSRF cookie."""
+        from django_s3.views import _is_browser_request
+
+        # A first-time visitor may not have a CSRF cookie.
+        browser_request = RequestFactory().get("/path", HTTP_ACCEPT="text/html,*/*")
+        self.assertTrue(_is_browser_request(browser_request))
+
+        # AJAX is not a browser navigation even when it accepts HTML.
+        ajax_request = RequestFactory().get("/path", HTTP_ACCEPT="text/html", HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertFalse(_is_browser_request(ajax_request))
+
+        api_request = RequestFactory().get("/path", HTTP_ACCEPT="application/json")
+        self.assertFalse(_is_browser_request(api_request))
+
+
+class DownloadVerifyPageTests(BudgetTestMixin, TestCase):
+    """Tests for the download verification page."""
+
+    def test_verify_page_validates_next_url(self):
+        """The verify page should only accept safe download URLs."""
+        from django_s3.views import _validate_download_next_url
+
+        # Safe URLs
+        self.assertTrue(_validate_download_next_url("/resource/abc/data/contents/file.txt"))
+        self.assertTrue(_validate_download_next_url("/resource/abc/data/contents/file%2520name%25.txt"))
+        self.assertTrue(_validate_download_next_url("/django_s3/rest_download/abc/file.txt"))
+        self.assertTrue(_validate_download_next_url("/django_irods/rest_download/abc/file.txt"))
+
+        # Unsafe URLs
+        self.assertFalse(_validate_download_next_url("https://evil.com/phishing"))
+        self.assertFalse(_validate_download_next_url("//evil.com/attack"))
+        self.assertFalse(_validate_download_next_url("javascript:alert('xss')"))
+        self.assertFalse(_validate_download_next_url("data:text/html,<script>"))
+        self.assertFalse(_validate_download_next_url("/django_s3/download/../tus/"))
+        self.assertFalse(_validate_download_next_url("/django_s3/download/%252e%252e/tus/"))
+        self.assertFalse(_validate_download_next_url("/django_s3/download/verify"))
+        self.assertFalse(_validate_download_next_url("/django_s3/tus/"))
+        self.assertFalse(_validate_download_next_url("/resource/abc/other/data/contents/file"))
+        self.assertFalse(_validate_download_next_url(""))
+        self.assertFalse(_validate_download_next_url(None))
+
+    @patch("django_s3.views.render")
+    def test_verify_page_requires_configuration(self, mock_render):
+        """Verify page should return 503 if reCAPTCHA is not configured."""
+        with override_settings(RECAPTCHA_ENTERPRISE_SITE_KEY=None):
+            response = download_verify(RequestFactory().get(
+                "/django_s3/download/verify?next=/resource/abc/data/contents/file.txt"))
+        self.assertEqual(response.status_code, 503)
+        mock_render.assert_not_called()
+
+    @patch("django_s3.views.render")
+    def test_verify_page_rejects_unsafe_next_url(self, mock_render):
+        """Verify page should reject unsafe redirect URLs."""
+        with override_settings(RECAPTCHA_ENTERPRISE_SITE_KEY="test-key"):
+            response = download_verify(RequestFactory().get("/django_s3/download/verify?next=https://evil.com"))
+        self.assertEqual(response.status_code, 400)
+        mock_render.assert_not_called()
+
+    @override_settings(RECAPTCHA_ENTERPRISE_SITE_KEY="test-key", RECAPTCHA_ENTERPRISE_PROJECT_ID="test-project")
+    @patch("django_s3.views.render")
+    def test_verify_page_renders_with_safe_url(self, mock_render):
+        """Verify page should render with safe next URL and site key."""
+        mock_render.return_value = HttpResponse("rendered")
+
+        request = RequestFactory().get("/django_s3/download/verify?next=/resource/abc/data/contents/file.txt")
+        download_verify(request)
+
+        mock_render.assert_called_once()
+        call_args = mock_render.call_args
+        self.assertEqual(call_args[0][0], request)
+        self.assertEqual(call_args[0][1], "django_s3/download_verify.html")
+        self.assertEqual(call_args[0][2]["site_key"], "test-key")
+        self.assertEqual(call_args[0][2]["next_url"], "/resource/abc/data/contents/file.txt")
+
+    @override_settings(RECAPTCHA_ENTERPRISE_SITE_KEY="test-key", RECAPTCHA_ENTERPRISE_PROJECT_ID="test-project")
+    @patch("django_s3.views.charge_budget")
+    def test_browser_redirect_reaches_verification_and_preserves_query(self, charge):
+        charge.return_value = BudgetResult("requests", 1, 1, 0, 1, 1)
+        original = "/django_s3/download/resource/data/contents/file.txt?version=1"
+        response = Client().get(original, HTTP_ACCEPT="text/html")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(parse_qs(urlsplit(response["Location"]).query)["next"], [original])
+        verify = Client().get(response["Location"])
+        self.assertEqual(verify.status_code, 200)
+        self.assertContains(verify, 'class="g-recaptcha"')
+        self.assertEqual(verify["X-Frame-Options"], "SAMEORIGIN")
+
+    @override_settings(RECAPTCHA_ENTERPRISE_SITE_KEY="test-key", RECAPTCHA_ENTERPRISE_PROJECT_ID="test-project")
+    @patch("django_s3.views.charge_budget")
+    def test_ajax_receives_retry_after_not_redirect(self, charge):
+        charge.return_value = BudgetResult("requests", 1, 1, 0, 1, 1)
+        response = Client().get(
+            "/django_s3/download/resource/data/contents/file.txt",
+            HTTP_ACCEPT="text/html", HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response["Retry-After"], "1")
+
+    @override_settings(RECAPTCHA_ENTERPRISE_SITE_KEY=None, RECAPTCHA_ENTERPRISE_PROJECT_ID=None)
+    @patch("django_s3.views.charge_budget")
+    def test_unconfigured_browser_receives_budget_rejection(self, charge):
+        charge.return_value = BudgetResult("requests", 1, 1, 0, 1, 1)
+        response = Client().get("/django_s3/download/resource/data/contents/file", HTTP_ACCEPT="text/html")
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response["X-Download-Verification"], "unavailable")
+
+    @override_settings(RECAPTCHA_ENTERPRISE_SITE_KEY="test-key", RECAPTCHA_ENTERPRISE_PROJECT_ID="test-project")
+    @patch("django_s3.views.check_resource_type")
+    @patch("django_s3.views.authorize")
+    @patch("django_s3.views.charge_budget")
+    def test_browser_byte_budget_redirects_but_oversized_file_does_not(self, charge, authorize, _resource_type):
+        resource = Mock(resource_type="CompositeResource")
+        resource.is_folder.return_value = False
+        resource.get_s3_storage.return_value.size.return_value = 5
+        authorize.return_value = (resource, True, None)
+        path = "/django_s3/download/resource/data/contents/file"
+        request_budget = BudgetResult("requests", 10, 1, 9, 1, 0)
+        for result, status in ((1, 302), (2, 413)):
+            with self.subTest(result=result):
+                charge.side_effect = [request_budget, BudgetResult("bytes", 10, 1, 0, 5, result)]
+                response = Client().get(path, HTTP_ACCEPT="text/html")
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response["RateLimit-Resource"], "bytes")
+
+    @patch("django_s3.views.pre_download_resource.send")
+    @patch("django_s3.views.verify_recaptcha_token")
+    @patch("django_s3.views.check_resource_type")
+    @patch("django_s3.views.authorize")
+    def test_verified_cached_bag_returns_signed_url(self, authorize, _resource_type, verify, tracking):
+        resource = Mock(resource_type="CompositeResource", bag_path="bags/resource.zip")
+        resource.getAVU.return_value = False
+        resource.get_s3_storage.return_value.exists.return_value = True
+        resource.get_s3_storage.return_value.signed_url.return_value = "https://example.com/signed"
+        authorize.return_value = (resource, True, None)
+        verify.return_value.valid = True
+        request = RequestFactory().get(
+            "/django_s3/download/bags/resource.zip",
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest", HTTP_X_RECAPTCHA_TOKEN="valid-token",
+        )
+        request.user = AnonymousUser()
+        response = download(request, "bags/resource.zip")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.content)["payload"], "https://example.com/signed")
+        tracking.assert_called_once()

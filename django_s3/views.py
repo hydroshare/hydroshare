@@ -3,12 +3,15 @@ import datetime
 import json
 import logging
 import os
+import re
 import uuid
+from urllib.parse import unquote, urlencode, urlsplit
 from uuid import uuid4
 
 from redis.exceptions import RedisError
 from smart_open import open
 from django_s3.download_budgets import charge_budget, unavailable_response
+from django_s3.recaptcha import verify_recaptcha_token
 from django_s3.storage import S3Storage
 from django_s3.utils import bucket_and_zone
 from django_tus.views import TusUpload
@@ -23,7 +26,10 @@ from django.core.cache import cache
 from django.core.exceptions import ObjectDoesNotExist
 from django.http import (HttpResponse, HttpResponseRedirect,
                          JsonResponse, HttpResponseForbidden, HttpResponseNotFound)
+from django.shortcuts import render
+from django.urls import reverse
 from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.clickjacking import xframe_options_sameorigin
 from django.utils.decorators import method_decorator
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status
@@ -46,6 +52,41 @@ from hs_file_types.enums import AggregationMetaFilePath
 logger = logging.getLogger(__name__)
 
 
+def _is_browser_request(request):
+    """Check if the request is from a web browser (not API/AJAX)."""
+    accept = request.META.get("HTTP_ACCEPT", "")
+    return "text/html" in accept and not is_ajax(request)
+
+
+def _get_recaptcha_token(request):
+    """Extract reCAPTCHA token from request (query param or header)."""
+    # Try X-Recaptcha-Token header (used by AJAX)
+    token = request.META.get("HTTP_X_RECAPTCHA_TOKEN")
+    if token:
+        return token
+    # Try recaptcha_token query parameter (used by browser navigation)
+    return request.GET.get("recaptcha_token")
+
+
+def _recaptcha_configured():
+    return bool(settings.RECAPTCHA_ENTERPRISE_SITE_KEY and settings.RECAPTCHA_ENTERPRISE_PROJECT_ID)
+
+
+def _build_budget_rejection_response(budget, request):
+    """Build a rejection response based on request type."""
+    if budget.result == 1 and _is_browser_request(request) and _recaptcha_configured():
+        return_url = request.get_full_path()
+        verify_url = f"{reverse('download_verify')}?{urlencode({'next': return_url})}"
+        response = HttpResponseRedirect(verify_url)
+        budget.add_headers(response)
+        return response
+    else:
+        response = budget.rejection()
+        if budget.result == 1 and not _recaptcha_configured():
+            response["X-Download-Verification"] = "unavailable"
+        return response
+
+
 def _charge_build_byte_budget(resource, overhead_factor):
     """Charge the estimated build size, returning a response only on failure."""
     resource_size = resource.size or 0
@@ -58,7 +99,8 @@ def _charge_build_byte_budget(resource, overhead_factor):
         return unavailable_response()
     if budget.result:
         response = budget.rejection()
-        budget.add_headers(response)
+        if budget.result == 1 and not _recaptcha_configured():
+            response["X-Download-Verification"] = "unavailable"
         return response
     return None
 
@@ -66,16 +108,28 @@ def _charge_build_byte_budget(resource, overhead_factor):
 def download(request, path, use_async=True,
              *args, **kwargs):
     budget = None
+    recaptcha_bypass = False
+
     if not request.user.is_authenticated:
-        try:
-            budget = charge_budget("requests", 1)
-        except RedisError:
-            return unavailable_response()
-        if budget.result:
-            return budget.rejection()
+        # For anonymous users, check for a valid reCAPTCHA token first
+        token = _get_recaptcha_token(request)
+        if token:
+            verify_result = verify_recaptcha_token(token)
+            if verify_result.valid:
+                recaptcha_bypass = True
+                logger.info("reCAPTCHA token verified; bypassing budget checks for this request")
+
+        # If no valid token, charge both budgets as normal
+        if not recaptcha_bypass:
+            try:
+                budget = charge_budget("requests", 1)
+            except RedisError:
+                return unavailable_response()
+            if budget.result:
+                return _build_budget_rejection_response(budget, request)
 
     try:
-        response = _download(request, path, use_async, budget, *args, **kwargs)
+        response = _download(request, path, use_async, budget, recaptcha_bypass, *args, **kwargs)
     except APIException as exc:
         response = exception_handler(exc, {})
         if response is None:
@@ -85,7 +139,7 @@ def download(request, path, use_async=True,
     return response
 
 
-def _download(request, path, use_async, budget, *args, **kwargs):
+def _download(request, path, use_async, budget, recaptcha_bypass=False, *args, **kwargs):
     """ perform a download request, either asynchronously or synchronously
 
     :param request: the request object.
@@ -127,7 +181,9 @@ def _download(request, path, use_async, budget, *args, **kwargs):
     is_zip_download = False
     is_zip_request = request.GET.get('zipped', "False").lower() == "true"
     is_aggregation_request = request.GET.get('aggregation', "False").lower() == "true"
-    api_request = request.META.get('CSRF_COOKIE', None) is None
+    api_request = kwargs.get('rest_call', False) or (
+        request.META.get('CSRF_COOKIE', None) is None and not is_ajax(request)
+    )
     aggregation_name = None
     is_sf_request = False
 
@@ -222,7 +278,7 @@ def _download(request, path, use_async, budget, *args, **kwargs):
         download_path = '/django_s3/rest_download/' + output_path
         if use_async:
             # Charge byte budget for new async zip builds (anonymous users only)
-            if budget is not None:
+            if budget is not None and not recaptcha_bypass:
                 response = _charge_build_byte_budget(res, settings.ANONYMOUS_DOWNLOAD_ZIP_OVERHEAD_FACTOR)
                 if response is not None:
                     return response
@@ -244,7 +300,7 @@ def _download(request, path, use_async, budget, *args, **kwargs):
 
         else:  # synchronous creation of download
             # Charge byte budget for sync zip builds (anonymous users only)
-            if budget is not None:
+            if budget is not None and not recaptcha_bypass:
                 response = _charge_build_byte_budget(res, settings.ANONYMOUS_DOWNLOAD_ZIP_OVERHEAD_FACTOR)
                 if response is not None:
                     return response
@@ -290,7 +346,7 @@ def _download(request, path, use_async, budget, *args, **kwargs):
                 if not task_id:
                     # Charge byte budget for new async bag builds (anonymous users only)
                     # Only charge if creating a new bag, not for existing builds in progress
-                    if budget is not None:
+                    if budget is not None and not recaptcha_bypass:
                         response = _charge_build_byte_budget(res, settings.ANONYMOUS_DOWNLOAD_BAG_OVERHEAD_FACTOR)
                         if response is not None:
                             return response
@@ -323,7 +379,7 @@ def _download(request, path, use_async, budget, *args, **kwargs):
                         return JsonResponse(task_dict)
             else:
                 # Charge byte budget for sync bag builds (anonymous users only)
-                if budget is not None:
+                if budget is not None and not recaptcha_bypass:
                     response = _charge_build_byte_budget(res, settings.ANONYMOUS_DOWNLOAD_BAG_OVERHEAD_FACTOR)
                     if response is not None:
                         return response
@@ -335,11 +391,18 @@ def _download(request, path, use_async, budget, *args, **kwargs):
                     response.content = content_msg
                     return response
         elif is_ajax(request):
+            payload = res.bag_url
+            if recaptcha_bypass:
+                pre_download_resource.send(sender=resource_cls, resource=res, request=request)
+                res.update_download_count()
+                payload = istorage.signed_url(
+                    s3_output_path, ResponseContentDisposition='attachment; filename="{}"'.format(bag_file_name)
+                )
             task_dict = {
                 'id': datetime.datetime.today().isoformat(),
                 'name': "bag download",
                 'status': "completed",
-                'payload': res.bag_url
+                'payload': payload
             }
             return JsonResponse(task_dict)
     else:  # regular file download
@@ -369,13 +432,13 @@ def _download(request, path, use_async, budget, *args, **kwargs):
     # retrieve file size to set up Content-Length header
     # TODO: standardize this to make it less brittle
     flen = istorage.size(s3_output_path)
-    if budget is not None:
+    if budget is not None and not recaptcha_bypass:
         try:
             byte_budget = charge_budget("bytes", flen)
         except RedisError:
             return unavailable_response()
         if byte_budget.result:
-            return byte_budget.rejection()
+            return _build_budget_rejection_response(byte_budget, request)
     # this logs the download request in the tracking system
     if is_bag_download:
         pre_download_resource.send(sender=resource_cls, resource=res, request=request)
@@ -407,6 +470,77 @@ def rest_download(request, path, *args, **kwargs):
 @api_view(['GET'])
 def website_download(request, path, *args, **kwargs):
     return download(request, path, *args, **kwargs)
+
+
+def _validate_download_next_url(next_url):
+    """Validate that next_url is a safe HydroShare download URL."""
+    if not next_url or not isinstance(next_url, str):
+        return False
+
+    if any(ord(char) < 32 or ord(char) == 127 for char in next_url) or '\\' in next_url:
+        return False
+    try:
+        parsed = urlsplit(next_url)
+    except ValueError:
+        return False
+    if parsed.scheme or parsed.netloc or parsed.fragment:
+        return False
+    path = parsed.path
+    for _ in range(3):
+        decoded = unquote(path)
+        if decoded == path:
+            break
+        path = decoded
+    if unquote(path) != path:
+        return False
+    if '\\' in path or any(part in ('.', '..') for part in path.split('/')):
+        return False
+    if any(ord(char) < 32 or ord(char) == 127 for char in path):
+        return False
+    if path.startswith(('/django_s3/download/', '/django_s3/rest_download/',
+                        '/django_irods/download/', '/django_irods/rest_download/')):
+        return not path.endswith('/download/verify')
+    return bool(re.match(r'^/resource/[^/]+/data/contents/', path))
+
+
+@xframe_options_sameorigin
+def download_verify(request):
+    """
+    Verification page shown after an anonymous download budget is exhausted.
+
+    Renders a reCAPTCHA Enterprise checkpoint challenge. On success, the page
+    navigates to the original download URL with the token appended.
+
+    GET parameters:
+      - next: the original download URL to continue after verification
+    """
+    next_url = request.GET.get('next', '')
+
+    # Validate the next URL to prevent open redirects
+    if not _validate_download_next_url(next_url):
+        return HttpResponse(
+            "Invalid or missing download URL. Please try again from the resource page.",
+            status=400,
+            content_type="text/plain",
+        )
+
+    # Check if reCAPTCHA Enterprise is configured
+    if not _recaptcha_configured():
+        return HttpResponse(
+            "Download verification is not available. Sign in to remove download limits.",
+            status=503,
+            content_type="text/plain",
+        )
+
+    response = render(request, 'django_s3/download_verify.html', {
+        'next_url': next_url,
+        'site_key': settings.RECAPTCHA_ENTERPRISE_SITE_KEY,
+        'dialog': request.GET.get('dialog') == '1',
+        'verification_failed': request.GET.get('retry') == '1',
+    })
+    response["Cache-Control"] = "no-store"
+    response["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 @swagger_auto_schema(method='get', auto_schema=None)
