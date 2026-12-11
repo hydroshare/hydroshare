@@ -190,6 +190,10 @@ AUTHENTICATION_BACKENDS = [
     "theme.backends.CaseInsensitiveMezzanineBackend",
 ]
 
+# Whether /robots.txt allows crawlers. When False, /robots.txt disallows everything.
+# Set to True in local_settings for deployments that should be indexed (e.g. production).
+ALLOW_WEB_CRAWLING = False
+
 # Wether to enable OIDC auth via mozilla_django_oidc
 # Default false to enable local development
 # Set to true in local_settings if desired for specific deployment
