@@ -18,6 +18,44 @@ from django_s3.views import _charge_build_byte_budget, download, rest_download, 
 
 
 class BuildByteBudgetTests(SimpleTestCase):
+    @override_settings(ANONYMOUS_DOWNLOAD_MAX_ESTIMATED_SIZE=50)
+    @patch("django_s3.views.charge_budget")
+    def test_estimate_uses_configured_size_cap(self, charge):
+        charge.return_value.result = 0
+        response = _charge_build_byte_budget(Mock(size=100), 1.02)
+        self.assertIsNone(response)
+        charge.assert_called_once_with("bytes", 50)
+
+    @override_settings(
+        ANONYMOUS_DOWNLOAD_ZIP_OVERHEAD_FACTOR=1.5,
+        ANONYMOUS_DOWNLOAD_BAG_OVERHEAD_FACTOR=2,
+    )
+    @patch("django_s3.views.pre_check_bag_flag.send")
+    @patch("django_s3.views.get_task_user_id", return_value=None)
+    @patch("django_s3.views.get_resource_bag_task", return_value=None)
+    @patch("django_s3.views.check_resource_type")
+    @patch("django_s3.views.authorize")
+    @patch("django_s3.views.charge_budget")
+    def test_builds_use_configured_overhead(self, charge, authorize, _resource_type, _bag_task, _user_id, _pre_check):
+        resource = Mock(resource_type="CompositeResource", size=100, bag_path="bags/resource.zip")
+        resource.is_folder.return_value = True
+        resource.getAVU.return_value = True
+        authorize.return_value = (resource, True, None)
+        request = RequestFactory().get("/")
+        request.user = AnonymousUser()
+        for path, expected in [("resource/data/contents/folder", 150), ("bags/resource.zip", 200)]:
+            for use_async in (True, False):
+                with self.subTest(path=path, use_async=use_async):
+                    charge.reset_mock()
+                    charge.side_effect = [
+                        BudgetResult("requests", 10, 1, 9, 1, 0),
+                        BudgetResult("bytes", 100, 1, 0, expected, 2),
+                    ]
+                    response = download(request, path, use_async=use_async)
+                    self.assertEqual(response.status_code, 413)
+                    self.assertEqual(charge.call_count, 2)
+                    charge.assert_called_with("bytes", expected)
+
     @patch("django_s3.views.charge_budget")
     def test_charges_estimated_size_and_allows_build(self, charge):
         charge.return_value.result = 0

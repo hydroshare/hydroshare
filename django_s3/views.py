@@ -45,19 +45,13 @@ from hs_file_types.enums import AggregationMetaFilePath
 
 logger = logging.getLogger(__name__)
 
-# Overhead factors for estimating output size of zips and bags
-# Zips: metadata for central directory, local headers, etc. (conservative ~2%)
-_ZIP_OVERHEAD_FACTOR = 1.02
-# Bags: additional manifest files, bagit.txt, etc. (conservative ~8%)
-_BAG_OVERHEAD_FACTOR = 1.08
-# Maximum estimated output size to prevent DoS (500GB)
-_MAX_ESTIMATED_SIZE = 500 * 1024 * 1024 * 1024
-
 
 def _charge_build_byte_budget(resource, overhead_factor):
     """Charge the estimated build size, returning a response only on failure."""
     resource_size = resource.size or 0
-    estimated_output_size = int(min(resource_size * overhead_factor, _MAX_ESTIMATED_SIZE))
+    estimated_output_size = int(min(
+        resource_size * overhead_factor, settings.ANONYMOUS_DOWNLOAD_MAX_ESTIMATED_SIZE
+    ))
     try:
         budget = charge_budget("bytes", estimated_output_size)
     except RedisError:
@@ -229,7 +223,7 @@ def _download(request, path, use_async, budget, *args, **kwargs):
         if use_async:
             # Charge byte budget for new async zip builds (anonymous users only)
             if budget is not None:
-                response = _charge_build_byte_budget(res, _ZIP_OVERHEAD_FACTOR)
+                response = _charge_build_byte_budget(res, settings.ANONYMOUS_DOWNLOAD_ZIP_OVERHEAD_FACTOR)
                 if response is not None:
                     return response
 
@@ -251,7 +245,7 @@ def _download(request, path, use_async, budget, *args, **kwargs):
         else:  # synchronous creation of download
             # Charge byte budget for sync zip builds (anonymous users only)
             if budget is not None:
-                response = _charge_build_byte_budget(res, _ZIP_OVERHEAD_FACTOR)
+                response = _charge_build_byte_budget(res, settings.ANONYMOUS_DOWNLOAD_ZIP_OVERHEAD_FACTOR)
                 if response is not None:
                     return response
 
@@ -297,7 +291,7 @@ def _download(request, path, use_async, budget, *args, **kwargs):
                     # Charge byte budget for new async bag builds (anonymous users only)
                     # Only charge if creating a new bag, not for existing builds in progress
                     if budget is not None:
-                        response = _charge_build_byte_budget(res, _BAG_OVERHEAD_FACTOR)
+                        response = _charge_build_byte_budget(res, settings.ANONYMOUS_DOWNLOAD_BAG_OVERHEAD_FACTOR)
                         if response is not None:
                             return response
 
@@ -330,7 +324,7 @@ def _download(request, path, use_async, budget, *args, **kwargs):
             else:
                 # Charge byte budget for sync bag builds (anonymous users only)
                 if budget is not None:
-                    response = _charge_build_byte_budget(res, _BAG_OVERHEAD_FACTOR)
+                    response = _charge_build_byte_budget(res, settings.ANONYMOUS_DOWNLOAD_BAG_OVERHEAD_FACTOR)
                     if response is not None:
                         return response
 
