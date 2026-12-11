@@ -10,6 +10,7 @@ from mezzanine.pages.views import page
 import hs_communities.views.communities
 from hs_core import autocomplete_light_registry as alr
 from hs_core import views as hs_core_views
+from hs_core.views.llms_txt import llms_txt
 from hs_core.views.oauth2_view import GroupAuthorizationView
 from hs_core.views.robots_txt import robots_txt
 from hs_discover.views import AtlasSearchView
@@ -195,6 +196,7 @@ urlpatterns += [
 
 urlpatterns += [
     path("robots.txt", robots_txt, name="robots_txt"),
+    path("llms.txt", llms_txt, name="llms_txt"),
 ]
 from django.views.static import serve  # noqa
 

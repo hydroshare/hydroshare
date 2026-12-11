@@ -104,6 +104,7 @@ def robots_txt(request):
         "bulk_crawler_disallowed": DEFAULT_DISALLOWED + BULK_CRAWLER_DISALLOWED,
         "site_domain": Site.objects.get_current().domain,
         "sitemap_url": site_url + "/sitemap.xml",
+        "llms_url": site_url + "/llms.txt",
     }
     content = render_to_string("robots.txt", context).strip() + "\n"
     return HttpResponse(content, content_type="text/plain")
