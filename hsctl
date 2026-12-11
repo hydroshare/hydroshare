@@ -246,9 +246,6 @@ rebuild_hs() {
     docker exec hydroshare rm -f hydroshare/static/static/robots.txt
     migrate_hs
     sleep 3s
-    # prevent web crawling on development systems (ie beta) -- this should not be run on production
-    echo "  - docker exec hydroshare python manage.py prevent_web_crawling"
-    docker exec hydroshare python manage.py prevent_web_crawling
     thumbnail_cleanup
     restart_hs
     echo "END BUILD"

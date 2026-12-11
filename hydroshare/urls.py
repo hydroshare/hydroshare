@@ -11,6 +11,7 @@ import hs_communities.views.communities
 from hs_core import autocomplete_light_registry as alr
 from hs_core import views as hs_core_views
 from hs_core.views.oauth2_view import GroupAuthorizationView
+from hs_core.views.robots_txt import robots_txt
 from hs_discover.views import AtlasSearchView
 from hs_rest_api2.urls import hsapi2_urlpatterns
 from hs_rest_api.urls import hsapi_urlpatterns
@@ -192,9 +193,8 @@ urlpatterns += [
     path("hs_metrics/", include("hs_metrics.urls")),
 ]
 
-# robots.txt URLs for django-robots
 urlpatterns += [
-    re_path(r"robots\.txt", include("robots.urls")),
+    path("robots.txt", robots_txt, name="robots_txt"),
 ]
 from django.views.static import serve  # noqa
 
