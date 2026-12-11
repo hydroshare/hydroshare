@@ -1,6 +1,7 @@
 import json
 import os
 from time import sleep
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from django.contrib.auth.models import Group
 from django.core.files.uploadedfile import UploadedFile
@@ -8,7 +9,6 @@ from django.urls import reverse
 from rest_framework import status
 
 from django_s3.views import download, rest_check_task_status
-from hs_core.views import file_download_url_mapper
 from hs_core import hydroshare
 from hs_core.hydroshare import resource_file_add_process
 from hs_core.models import ResourceFile
@@ -126,17 +126,37 @@ class TestAggregationZipDownload(MockS3TestCaseMixin, ViewTestCase):
         url = reverse('get_resource_file', kwargs=url_params)
         url = f"{url}/?zipped=True&aggregation=True"
 
+        self.client.force_login(self.user)
+        response = self.client.get(url, follow=True)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.redirect_chain), 1)
+
+        redirect_location = urlsplit(response.redirect_chain[0][0])
+        self.assertEqual(
+            unquote(redirect_location.path),
+            unquote(
+                reverse(
+                    'rest_download',
+                    kwargs={
+                        'path': f'{self.resource.short_id}/data/contents/{aggr_main_file_path}'
+                    },
+                )
+            ),
+        )
+        redirect_query = parse_qs(redirect_location.query)
+        self.assertEqual(redirect_query['zipped'], ['True'])
+        self.assertEqual(redirect_query['aggregation'], ['True'])
+
+        response_json = json.loads(response.content.decode())
+        task_id = response_json["task_id"]
+        self.assertTrue(len(task_id) > 0, msg='ensure a task_id is returned for async zipping')
+        download_path = response_json["download_path"]
+        self.assertTrue(download_path.startswith('/django_s3/rest_download/'))
+        self.assertTrue(download_path.endswith(f"{aggr_main_file_path}.zip"))
+
         request = self.factory.get(url)
         request.user = self.user
         self.add_session_to_request(request)
-        response = file_download_url_mapper(request, shortkey=self.resource.short_id, filepath=aggr_main_file_path)
-        # check that the download request was successful
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        response_json = json.loads(response.content.decode())
-        # check that a task id was generated
-        task_id = response_json["task_id"]
-        self.assertTrue(len(task_id) > 0, msg='ensure a task_id is returned for async zipping')
-        # verify the zip creation succeeded
         sleep(10)
         status_response = rest_check_task_status(request, task_id)
         # check that the download request was successful

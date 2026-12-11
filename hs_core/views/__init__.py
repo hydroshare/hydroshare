@@ -40,6 +40,7 @@ from rest_framework.exceptions import NotFound
 from sorl.thumbnail import ImageField as ThumbnailImageField, get_thumbnail
 
 from django_s3.exceptions import SessionException
+from django_s3.storage import S3Storage
 from hs_access_control.emails import CommunityRequestEmailNotification
 from hs_access_control.enums import CommunityRequestEvents
 from hs_access_control.forms import RequestNewCommunityForm, UpdateCommunityForm
@@ -56,7 +57,7 @@ from hs_core.hydroshare.resource import (
     update_quota_usage as update_quota_usage_utility,
     update_doi_metadata_with_datacite
 )
-from hs_core.tasks import create_bag_by_s3, create_temp_zip
+from hs_core.tasks import create_bag_by_s3
 from hs_core.hydroshare.utils import (
     resolve_request,
     resource_modified,
@@ -842,54 +843,16 @@ def update_metadata_element(
 @api_view(["GET"])
 def file_download_url_mapper(request, shortkey, filepath):
     """maps the file URIs in resourcemap document to django_s3 download view function"""
-    try:
-        res, _, _ = authorize(
-            request,
-            shortkey,
-            needed_permission=ACTION_TO_AUTHORIZE.VIEW_RESOURCE,
-            raises_exception=False,
-        )
-    except ObjectDoesNotExist:
-        return HttpResponse("resource not found", status=status.HTTP_404_NOT_FOUND)
-    except PermissionDenied:
-        return HttpResponse(
-            "access not authorized", status=status.HTTP_401_UNAUTHORIZED
-        )
-
     path_split = request.path.split("/")[2:]  # strip /resource/
     public_file_path = "/".join(path_split)
     public_file_path = public_file_path.strip("/")
 
     zipped = True if request.GET.get("zipped", "false").lower() == "true" else False
-    aggregation = (
-        True if request.GET.get("aggregation", "false").lower() == "true" else False
-    )
+    aggregation = request.GET.get("aggregation", "false").lower() == "true"
 
-    istorage = res.get_s3_storage()
-    if istorage.isDir(public_file_path):
-        zipped = True
-    aggregation_name = None
-    if aggregation:
-        aggregation_name = filepath
-        zipped = True
-    if zipped:
-        zip_path = f"tmp/{uuid.uuid4()}.zip"
-        user_id = get_task_user_id(request)
-        is_single_file = istorage.exists(public_file_path)
-        task = create_temp_zip.apply_async((res.short_id, public_file_path, zip_path, aggregation_name, is_single_file))
-        api_request = request.META.get('CSRF_COOKIE', None) is None
-        if api_request:
-            return JsonResponse({
-                'zip_status': 'Not ready',
-                'task_id': task.task_id,
-                'download_path': zip_path})
-        else:
-            # return status to the task notification App AJAX call
-            task_dict = get_or_create_task_notification(
-                task.task_id, name='zip download', payload=zip_path, username=user_id)
-            return JsonResponse(task_dict)
+    istorage = S3Storage()
     return HttpResponseRedirect(
-        istorage.url(public_file_path)
+        istorage.url(public_file_path, zipped=zipped, aggregation=aggregation)
     )
 
 
