@@ -54,6 +54,21 @@ _BAG_OVERHEAD_FACTOR = 1.08
 _MAX_ESTIMATED_SIZE = 500 * 1024 * 1024 * 1024
 
 
+def _charge_build_byte_budget(resource, overhead_factor):
+    """Charge the estimated build size, returning a response only on failure."""
+    resource_size = resource.size or 0
+    estimated_output_size = int(min(resource_size * overhead_factor, _MAX_ESTIMATED_SIZE))
+    try:
+        budget = charge_budget("bytes", estimated_output_size)
+    except RedisError:
+        return unavailable_response()
+    if budget.result:
+        response = budget.rejection()
+        budget.add_headers(response)
+        return response
+    return None
+
+
 def download(request, path, use_async=True,
              *args, **kwargs):
     budget = None
@@ -214,15 +229,8 @@ def _download(request, path, use_async, budget, *args, **kwargs):
         if use_async:
             # Charge byte budget for new async zip builds (anonymous users only)
             if budget is not None:
-                resource_size = res.size or 0
-                estimated_output_size = int(min(resource_size * _ZIP_OVERHEAD_FACTOR, _MAX_ESTIMATED_SIZE))
-                try:
-                    zip_budget = charge_budget("bytes", estimated_output_size)
-                except RedisError:
-                    return unavailable_response()
-                if zip_budget.result:
-                    response = zip_budget.rejection()
-                    zip_budget.add_headers(response)
+                response = _charge_build_byte_budget(res, _ZIP_OVERHEAD_FACTOR)
+                if response is not None:
                     return response
 
             user_id = get_task_user_id(request)
@@ -243,15 +251,8 @@ def _download(request, path, use_async, budget, *args, **kwargs):
         else:  # synchronous creation of download
             # Charge byte budget for sync zip builds (anonymous users only)
             if budget is not None:
-                resource_size = res.size or 0
-                estimated_output_size = int(min(resource_size * _ZIP_OVERHEAD_FACTOR, _MAX_ESTIMATED_SIZE))
-                try:
-                    zip_budget = charge_budget("bytes", estimated_output_size)
-                except RedisError:
-                    return unavailable_response()
-                if zip_budget.result:
-                    response = zip_budget.rejection()
-                    zip_budget.add_headers(response)
+                response = _charge_build_byte_budget(res, _ZIP_OVERHEAD_FACTOR)
+                if response is not None:
                     return response
 
             ret_status = create_temp_zip(res_id, s3_path, s3_output_path,
@@ -296,15 +297,8 @@ def _download(request, path, use_async, budget, *args, **kwargs):
                     # Charge byte budget for new async bag builds (anonymous users only)
                     # Only charge if creating a new bag, not for existing builds in progress
                     if budget is not None:
-                        resource_size = res.size or 0
-                        estimated_output_size = int(min(resource_size * _BAG_OVERHEAD_FACTOR, _MAX_ESTIMATED_SIZE))
-                        try:
-                            bag_budget = charge_budget("bytes", estimated_output_size)
-                        except RedisError:
-                            return unavailable_response()
-                        if bag_budget.result:
-                            response = bag_budget.rejection()
-                            bag_budget.add_headers(response)
+                        response = _charge_build_byte_budget(res, _BAG_OVERHEAD_FACTOR)
+                        if response is not None:
                             return response
 
                     # create the bag
@@ -336,15 +330,8 @@ def _download(request, path, use_async, budget, *args, **kwargs):
             else:
                 # Charge byte budget for sync bag builds (anonymous users only)
                 if budget is not None:
-                    resource_size = res.size or 0
-                    estimated_output_size = int(min(resource_size * _BAG_OVERHEAD_FACTOR, _MAX_ESTIMATED_SIZE))
-                    try:
-                        bag_budget = charge_budget("bytes", estimated_output_size)
-                    except RedisError:
-                        return unavailable_response()
-                    if bag_budget.result:
-                        response = bag_budget.rejection()
-                        bag_budget.add_headers(response)
+                    response = _charge_build_byte_budget(res, _BAG_OVERHEAD_FACTOR)
+                    if response is not None:
                         return response
 
                 ret_status = create_bag_by_s3(res_id)

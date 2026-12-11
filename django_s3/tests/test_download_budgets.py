@@ -13,8 +13,38 @@ from oauth2_provider.models import AccessToken
 from redis.exceptions import ConnectionError, ResponseError
 from rest_framework.exceptions import NotFound
 
-from django_s3.download_budgets import _redis_client, charge_budget
-from django_s3.views import download, rest_download, website_download
+from django_s3.download_budgets import BudgetResult, _redis_client, charge_budget
+from django_s3.views import _charge_build_byte_budget, download, rest_download, website_download
+
+
+class BuildByteBudgetTests(SimpleTestCase):
+    @patch("django_s3.views.charge_budget")
+    def test_charges_estimated_size_and_allows_build(self, charge):
+        charge.return_value.result = 0
+        for size, overhead, expected in [(100, 1.02, 102), (100, 1.08, 108), (None, 1.02, 0)]:
+            with self.subTest(size=size, overhead=overhead):
+                response = _charge_build_byte_budget(Mock(size=size), overhead)
+                self.assertIsNone(response)
+                charge.assert_called_with("bytes", expected)
+
+    @patch("django_s3.views.charge_budget")
+    def test_rejection_preserves_byte_budget_headers(self, charge):
+        for result, status_code in [(1, 429), (2, 413)]:
+            with self.subTest(result=result):
+                charge.return_value = BudgetResult("bytes", 100, 1, 0, 108, result)
+                response = _charge_build_byte_budget(Mock(size=100), 1.08)
+                self.assertEqual(response.status_code, status_code)
+                self.assertEqual(response["RateLimit-Resource"], "bytes")
+                self.assertEqual(response["RateLimit-Remaining"], "0")
+                self.assertEqual("Retry-After" in response, result == 1)
+
+    @patch("django_s3.download_budgets.logger.exception")
+    @patch("django_s3.views.charge_budget", side_effect=ConnectionError("unavailable"))
+    def test_redis_failure_returns_unavailable(self, charge, log_exception):
+        response = _charge_build_byte_budget(Mock(size=100), 1.02)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+        log_exception.assert_called_once()
 
 
 class BudgetTestMixin:
