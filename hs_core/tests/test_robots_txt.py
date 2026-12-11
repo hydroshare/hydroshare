@@ -43,5 +43,12 @@ class TestRobotsTxt(TestCase):
         self.assertIn("\nHost: ", content)
         self.assertIn("/sitemap.xml\n", content)
 
+    @override_settings(ALLOW_WEB_CRAWLING=True)
+    def test_sitemap_uses_the_scheme_of_the_request(self):
+        secure = self.client.get("/robots.txt", secure=True).content.decode()
+        self.assertRegex(secure, r"\nSitemap: https://\S+/sitemap\.xml\n")
+        insecure = self.client.get("/robots.txt").content.decode()
+        self.assertRegex(insecure, r"\nSitemap: http://\S+/sitemap\.xml\n")
+
     def test_post_not_allowed(self):
         self.assertEqual(self.client.post("/robots.txt").status_code, 405)
