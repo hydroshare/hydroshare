@@ -54,29 +54,6 @@ _BAG_OVERHEAD_FACTOR = 1.08
 _MAX_ESTIMATED_SIZE = 500 * 1024 * 1024 * 1024
 
 
-def _estimate_resource_output_size(resource):
-    """Estimate output size for zip/bag builds by summing ResourceFile sizes.
-
-    Returns the sum of all ResourceFile._size values for the resource,
-    or 0 if no files have positive sizes.
-
-    Args:
-        resource: BaseResource instance
-
-    Returns:
-        Total size in bytes of all files in the resource with positive _size values.
-    """
-    total_size = 0
-    for resource_file in resource.files.all():
-        if resource_file._size > 0:
-            total_size += resource_file._size
-            # Clamp to prevent integer overflow
-            if total_size > _MAX_ESTIMATED_SIZE:
-                total_size = _MAX_ESTIMATED_SIZE
-                break
-    return total_size
-
-
 def download(request, path, use_async=True,
              *args, **kwargs):
     budget = None
@@ -237,8 +214,8 @@ def _download(request, path, use_async, budget, *args, **kwargs):
         if use_async:
             # Charge byte budget for new async zip builds (anonymous users only)
             if budget is not None:
-                total_size = _estimate_resource_output_size(res)
-                estimated_output_size = int(total_size * _ZIP_OVERHEAD_FACTOR)
+                resource_size = res.size or 0
+                estimated_output_size = int(min(resource_size * _ZIP_OVERHEAD_FACTOR, _MAX_ESTIMATED_SIZE))
                 try:
                     zip_budget = charge_budget("bytes", estimated_output_size)
                 except RedisError:
@@ -266,8 +243,8 @@ def _download(request, path, use_async, budget, *args, **kwargs):
         else:  # synchronous creation of download
             # Charge byte budget for sync zip builds (anonymous users only)
             if budget is not None:
-                total_size = _estimate_resource_output_size(res)
-                estimated_output_size = int(total_size * _ZIP_OVERHEAD_FACTOR)
+                resource_size = res.size or 0
+                estimated_output_size = int(min(resource_size * _ZIP_OVERHEAD_FACTOR, _MAX_ESTIMATED_SIZE))
                 try:
                     zip_budget = charge_budget("bytes", estimated_output_size)
                 except RedisError:
@@ -319,8 +296,8 @@ def _download(request, path, use_async, budget, *args, **kwargs):
                     # Charge byte budget for new async bag builds (anonymous users only)
                     # Only charge if creating a new bag, not for existing builds in progress
                     if budget is not None:
-                        total_size = _estimate_resource_output_size(res)
-                        estimated_output_size = int(total_size * _BAG_OVERHEAD_FACTOR)
+                        resource_size = res.size or 0
+                        estimated_output_size = int(min(resource_size * _BAG_OVERHEAD_FACTOR, _MAX_ESTIMATED_SIZE))
                         try:
                             bag_budget = charge_budget("bytes", estimated_output_size)
                         except RedisError:
@@ -359,8 +336,8 @@ def _download(request, path, use_async, budget, *args, **kwargs):
             else:
                 # Charge byte budget for sync bag builds (anonymous users only)
                 if budget is not None:
-                    total_size = _estimate_resource_output_size(res)
-                    estimated_output_size = int(total_size * _BAG_OVERHEAD_FACTOR)
+                    resource_size = res.size or 0
+                    estimated_output_size = int(min(resource_size * _BAG_OVERHEAD_FACTOR, _MAX_ESTIMATED_SIZE))
                     try:
                         bag_budget = charge_budget("bytes", estimated_output_size)
                     except RedisError:

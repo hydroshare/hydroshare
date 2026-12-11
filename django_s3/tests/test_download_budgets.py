@@ -156,9 +156,8 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
             self, authorize, _resource_type, _user_id, queue):
         """Anonymous zip requests that queue new builds should charge byte budget."""
         storage = Mock()
-        resource_file = Mock(_size=5)
         resource = Mock(resource_type="CompositeResource")
-        resource.files.all.return_value = [resource_file]
+        resource.size = 5  # Use resource.size property
         resource.get_s3_storage.return_value = storage
         resource.get_s3_path.return_value = "folder"
         resource.is_folder.return_value = True
@@ -181,9 +180,8 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
         charge_budget("bytes", 1)  # Exhaust byte budget (capacity=10)
 
         storage = Mock()
-        resource_file = Mock(_size=20)
         resource = Mock(resource_type="CompositeResource")
-        resource.files.all.return_value = [resource_file]
+        resource.size = 20  # Use resource.size property
         resource.get_s3_storage.return_value = storage
         resource.get_s3_path.return_value = "folder"
         resource.is_folder.return_value = True
@@ -203,9 +201,8 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
             self, authorize, _resource_type, _user_id, queue):
         """When single zip would exceed capacity, return 413 without queueing."""
         storage = Mock()
-        resource_file = Mock(_size=20)
         resource = Mock(resource_type="CompositeResource")
-        resource.files.all.return_value = [resource_file]
+        resource.size = 20  # Use resource.size property
         resource.get_s3_storage.return_value = storage
         resource.get_s3_path.return_value = "folder"
         resource.is_folder.return_value = True
@@ -227,9 +224,8 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
             self, authorize, _resource_type, _pre_check, _user_id, get_bag_task, queue):
         """Anonymous bag requests that queue new builds should charge byte budget."""
         storage = Mock()
-        resource_file = Mock(_size=4)
         resource = Mock(resource_type="GenericResource")
-        resource.files.all.return_value = [resource_file]
+        resource.size = 4  # Use resource.size property
         resource.get_s3_storage.return_value = storage
         resource.bag_path = "bags/resource.zip"
         resource.getAVU.side_effect = lambda k: True if k == "bag_modified" else None
@@ -255,9 +251,8 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
             self, authorize, _resource_type, _pre_check, _user_id, get_bag_task, queue):
         """Repeated bag requests while build in progress should not charge again."""
         storage = Mock()
-        resource_file = Mock(_size=4)
         resource = Mock(resource_type="GenericResource")
-        resource.files.all.return_value = [resource_file]
+        resource.size = 4  # Use resource.size property
         resource.get_s3_storage.return_value = storage
         resource.bag_path = "bags/resource.zip"
         resource.getAVU.side_effect = lambda k: True if k == "bag_modified" else None
@@ -287,9 +282,8 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
         charge_budget("bytes", 1)  # Exhaust byte budget
 
         storage = Mock()
-        resource_file = Mock(_size=20)
         resource = Mock(resource_type="GenericResource")
-        resource.files.all.return_value = [resource_file]
+        resource.size = 20  # Use resource.size property
         resource.get_s3_storage.return_value = storage
         resource.bag_path = "bags/resource.zip"
         resource.getAVU.side_effect = lambda k: True if k == "bag_modified" else None
