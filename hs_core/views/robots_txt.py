@@ -4,7 +4,7 @@ from django.http import HttpResponse
 from django.template.loader import render_to_string
 from django.views.decorators.http import require_safe
 
-from hs_core.hydroshare.utils import current_site_url
+from hs_core.hydroshare.utils import request_site_url
 
 CRAWL_DELAY = 5
 
@@ -95,6 +95,7 @@ BULK_CRAWLERS = [
 
 @require_safe
 def robots_txt(request):
+    site_url = request_site_url(request)
     context = {
         "allow_crawling": settings.ALLOW_WEB_CRAWLING,
         "crawl_delay": CRAWL_DELAY,
@@ -102,7 +103,7 @@ def robots_txt(request):
         "bulk_crawlers": BULK_CRAWLERS,
         "bulk_crawler_disallowed": DEFAULT_DISALLOWED + BULK_CRAWLER_DISALLOWED,
         "site_domain": Site.objects.get_current().domain,
-        "sitemap_url": current_site_url() + "/sitemap.xml",
+        "sitemap_url": site_url + "/sitemap.xml",
     }
     content = render_to_string("robots.txt", context).strip() + "\n"
     return HttpResponse(content, content_type="text/plain")
