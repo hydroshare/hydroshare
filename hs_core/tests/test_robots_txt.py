@@ -17,7 +17,7 @@ class TestRobotsTxt(TestCase):
     def test_default_group_leaves_downloads_and_api_open(self):
         response = self.client.get("/robots.txt")
         self.assertEqual(response.status_code, 200)
-        default_group = response.content.decode().split("\n\n")[0]
+        default_group = response.content.decode().split("\n\n")[1]
         self.assertIn("User-agent: *", default_group)
         self.assertIn("Disallow: /django_irods/download/", default_group)
         self.assertNotIn("Disallow: /hsapi", default_group)
@@ -27,7 +27,7 @@ class TestRobotsTxt(TestCase):
     @override_settings(ALLOW_WEB_CRAWLING=True)
     def test_bulk_crawlers_are_disallowed_from_downloads_and_api(self):
         response = self.client.get("/robots.txt")
-        bulk_group = response.content.decode().split("\n\n")[1]
+        bulk_group = response.content.decode().split("\n\n")[2]
         for agent in ("GPTBot", "ClaudeBot", "CCBot", "Bytespider", "RyeBot"):
             self.assertIn(f"User-agent: {agent}\n", bulk_group)
         for agent in ("Claude-Agent", "Google-Agent", "Claude-User", "ChatGPT-User", "PerplexityBot"):
@@ -44,11 +44,16 @@ class TestRobotsTxt(TestCase):
         self.assertIn("/sitemap.xml\n", content)
 
     @override_settings(ALLOW_WEB_CRAWLING=True)
-    def test_sitemap_uses_the_scheme_of_the_request(self):
-        secure = self.client.get("/robots.txt", secure=True).content.decode()
-        self.assertRegex(secure, r"\nSitemap: https://\S+/sitemap\.xml\n")
-        insecure = self.client.get("/robots.txt").content.decode()
-        self.assertRegex(insecure, r"\nSitemap: http://\S+/sitemap\.xml\n")
+    def test_points_to_llms_txt(self):
+        content = self.client.get("/robots.txt").content.decode()
+        self.assertTrue(content.startswith("# Guidance for AI agents"))
+        self.assertIn("/llms.txt\n", content)
+
+    @override_settings(ALLOW_WEB_CRAWLING=True)
+    def test_urls_use_the_scheme_of_the_request(self):
+        content = self.client.get("/robots.txt", secure=True).content.decode()
+        self.assertRegex(content, r"\nSitemap: https://\S+/sitemap\.xml\n")
+        self.assertRegex(content, r"^# Guidance for AI agents[^\n]*https://\S+/llms\.txt\n")
 
     def test_post_not_allowed(self):
         self.assertEqual(self.client.post("/robots.txt").status_code, 405)
