@@ -307,6 +307,14 @@ ANONYMOUS_DOWNLOAD_BUDGETS = {
 }
 ANONYMOUS_DOWNLOAD_REDIS_URL = None  # None uses the default Redis cache location.
 ANONYMOUS_DOWNLOAD_BUDGET_KEY_PREFIX = "dl:anon"
+ANONYMOUS_DOWNLOAD_ZIP_OVERHEAD_FACTOR = 1.02
+ANONYMOUS_DOWNLOAD_BAG_OVERHEAD_FACTOR = 1.08
+ANONYMOUS_DOWNLOAD_MAX_ESTIMATED_SIZE = 500 * 1024 * 1024 * 1024  # Bytes (500 GiB).
+
+# reCAPTCHA Enterprise settings for download verification after budget exhaustion.
+# Separate from legacy RECAPTCHA_* settings used in signup form.
+RECAPTCHA_ENTERPRISE_SITE_KEY = None  # Public site key for browser challenges.
+RECAPTCHA_ENTERPRISE_PROJECT_ID = None  # GCP project ID.
 
 # URL prefix for static files.
 # Example: "http://media.lawrence.com/static/"
