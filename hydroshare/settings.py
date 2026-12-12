@@ -307,7 +307,7 @@ ANONYMOUS_DOWNLOAD_BUDGETS = {
 }
 ANONYMOUS_DOWNLOAD_REDIS_URL = None  # None uses the default Redis cache location.
 ANONYMOUS_DOWNLOAD_BUDGET_KEY_PREFIX = "dl:anon"
-# Build charges estimate resource size with archive overhead, capped in bytes.
+# Build charges estimate input size with archive overhead, capped in bytes.
 ANONYMOUS_DOWNLOAD_ZIP_OVERHEAD_FACTOR = 1.02
 ANONYMOUS_DOWNLOAD_BAG_OVERHEAD_FACTOR = 1.08
 ANONYMOUS_DOWNLOAD_MAX_ESTIMATED_SIZE = 500 * 1024 * 1024 * 1024  # Bytes (500 GiB).

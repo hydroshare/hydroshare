@@ -6,6 +6,8 @@ from unittest.mock import Mock, patch
 
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser, User
+from django.contrib.contenttypes.models import ContentType
+from django.core.exceptions import ObjectDoesNotExist
 from django.http import HttpResponse
 from django.test import Client, RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
@@ -14,7 +16,8 @@ from redis.exceptions import ConnectionError, ResponseError
 from rest_framework.exceptions import NotFound
 
 from django_s3.download_budgets import BudgetResult, _redis_client, charge_budget
-from django_s3.views import _charge_build_byte_budget, download, rest_download, website_download
+from django_s3.views import _charge_build_byte_budget, _zip_input_size, download, rest_download, website_download
+from hs_core.models import ResourceFile
 
 
 class BuildByteBudgetTests(SimpleTestCase):
@@ -22,7 +25,7 @@ class BuildByteBudgetTests(SimpleTestCase):
     @patch("django_s3.views.charge_budget")
     def test_estimate_uses_configured_size_cap(self, charge):
         charge.return_value.result = 0
-        response = _charge_build_byte_budget(Mock(size=100), 1.02)
+        response = _charge_build_byte_budget(100, 1.02)
         self.assertIsNone(response)
         charge.assert_called_once_with("bytes", 50)
 
@@ -36,7 +39,9 @@ class BuildByteBudgetTests(SimpleTestCase):
     @patch("django_s3.views.check_resource_type")
     @patch("django_s3.views.authorize")
     @patch("django_s3.views.charge_budget")
-    def test_builds_use_configured_overhead(self, charge, authorize, _resource_type, _bag_task, _user_id, _pre_check):
+    @patch("django_s3.views._zip_input_size", return_value=100)
+    def test_builds_use_configured_overhead(
+            self, _zip_size, charge, authorize, _resource_type, _bag_task, _user_id, _pre_check):
         resource = Mock(resource_type="CompositeResource", size=100, bag_path="bags/resource.zip")
         resource.is_folder.return_value = True
         resource.getAVU.return_value = True
@@ -61,7 +66,7 @@ class BuildByteBudgetTests(SimpleTestCase):
         charge.return_value.result = 0
         for size, overhead, expected in [(100, 1.02, 102), (100, 1.08, 108), (None, 1.02, 0)]:
             with self.subTest(size=size, overhead=overhead):
-                response = _charge_build_byte_budget(Mock(size=size), overhead)
+                response = _charge_build_byte_budget(size, overhead)
                 self.assertIsNone(response)
                 charge.assert_called_with("bytes", expected)
 
@@ -70,7 +75,7 @@ class BuildByteBudgetTests(SimpleTestCase):
         for result, status_code in [(1, 429), (2, 429)]:
             with self.subTest(result=result):
                 charge.return_value = BudgetResult("bytes", 100, 1, 0, 108, result)
-                response = _charge_build_byte_budget(Mock(size=100), 1.08)
+                response = _charge_build_byte_budget(100, 1.08)
                 self.assertEqual(response.status_code, status_code)
                 self.assertEqual(response["RateLimit-Resource"], "bytes")
                 self.assertEqual(response["RateLimit-Remaining"], "0")
@@ -79,10 +84,95 @@ class BuildByteBudgetTests(SimpleTestCase):
     @patch("django_s3.download_budgets.logger.exception")
     @patch("django_s3.views.charge_budget", side_effect=ConnectionError("unavailable"))
     def test_redis_failure_returns_unavailable(self, charge, log_exception):
-        response = _charge_build_byte_budget(Mock(size=100), 1.02)
+        response = _charge_build_byte_budget(100, 1.02)
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response["Cache-Control"], "private, no-store")
         log_exception.assert_called_once()
+
+
+class ZipInputSizeTests(TestCase):
+    def setUp(self):
+        content_type = ContentType.objects.get_for_model(User)
+        self.files = ResourceFile.objects.filter(content_type=content_type, object_id=987654321)
+        self.resource = Mock(files=self.files)
+        paths_and_sizes = [
+            ("resource/data/contents/folder/a", 3),
+            ("resource/data/contents/folder/sub/b", 5),
+            ("resource/data/contents/folder-other/c", 7),
+            ("resource/data/contents/other/file", 100),
+        ]
+        ResourceFile.objects.bulk_create([
+            ResourceFile(content_type=content_type, object_id=987654321, resource_file=path, _size=size)
+            for path, size in paths_and_sizes
+        ])
+
+    def test_prefix_matches_zip_task_and_excludes_unrelated_files(self):
+        self.assertEqual(_zip_input_size(self.resource, "resource/data/contents/folder/", None, False), 8)
+        self.assertEqual(_zip_input_size(self.resource, "resource/data/contents/folder", None, False), 15)
+        self.assertEqual(_zip_input_size(self.resource, "resource/data/contents/missing", None, False), 0)
+
+    def test_single_file_does_not_charge_unrelated_files(self):
+        self.resource.get_aggregation_by_name.side_effect = ObjectDoesNotExist
+        size = _zip_input_size(self.resource, "resource/data/contents/folder/a", None, True)
+        self.assertEqual(size, 3)
+        self.resource.get_aggregation_by_name.assert_called_once_with("folder/a")
+
+    def test_aggregation_includes_member_prefixes_only_once(self):
+        aggregation = Mock()
+        aggregation.files = self.files.filter(resource_file__in=[
+            "resource/data/contents/folder/a", "resource/data/contents/other/file",
+        ])
+        self.resource.get_aggregation_by_aggregation_name.return_value = aggregation
+        size = _zip_input_size(self.resource, "resource/data/contents/folder/a", "folder/a", True)
+        self.assertEqual(size, 103)
+
+    def test_single_file_includes_implicit_aggregation_members(self):
+        aggregation = Mock()
+        aggregation.files = self.files.filter(resource_file__endswith="/file")
+        self.resource.get_aggregation_by_name.return_value = aggregation
+        size = _zip_input_size(self.resource, "resource/data/contents/folder/a", None, True)
+        self.assertEqual(size, 103)
+
+    def test_only_selected_uncached_sizes_are_calculated(self):
+        self.files.filter(resource_file__endswith="/a").update(_size=-1)
+        self.files.filter(resource_file__endswith="/file").update(_size=-1)
+
+        def calculate_size(resource_file):
+            resource_file._size = 3
+            resource_file.save(update_fields=["_size"])
+
+        with patch.object(ResourceFile, "calculate_size", autospec=True, side_effect=calculate_size) as calculate:
+            size = _zip_input_size(self.resource, "resource/data/contents/folder/", None, False)
+        self.assertEqual(size, 8)
+        calculate.assert_called_once()
+        self.assertEqual(self.files.get(resource_file__endswith="/file")._size, -1)
+
+    @override_settings(ANONYMOUS_DOWNLOAD_ZIP_OVERHEAD_FACTOR=1)
+    @patch("django_s3.views.create_temp_zip.apply_async")
+    @patch("django_s3.views.get_task_user_id", return_value=None)
+    @patch("django_s3.views.check_resource_type")
+    @patch("django_s3.views.authorize")
+    @patch("django_s3.views.charge_budget")
+    def test_queue_charges_selected_prefix_not_whole_resource(
+            self, charge, authorize, _resource_type, _user_id, queue):
+        self.resource.resource_type = "CompositeResource"
+        self.resource.size = 1000
+        self.resource.is_folder.return_value = True
+        self.resource.get_s3_path.side_effect = lambda path, **kwargs: path
+        authorize.return_value = (self.resource, True, None)
+        charge.side_effect = [
+            BudgetResult("requests", 10, 1, 9, 1, 0),
+            BudgetResult("bytes", 20, 1, 5, 15, 0),
+        ]
+        queue.return_value.task_id = "task"
+        request = RequestFactory().get("/")
+        request.user = AnonymousUser()
+
+        response = download(request, "resource/data/contents/folder")
+
+        self.assertEqual(response.status_code, 200)
+        charge.assert_called_with("bytes", 15)
+        queue.assert_called_once()
 
 
 class BudgetTestMixin:
@@ -221,12 +311,12 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
     @patch("django_s3.views.get_task_user_id", return_value=None)
     @patch("django_s3.views.check_resource_type")
     @patch("django_s3.views.authorize")
+    @patch("django_s3.views._zip_input_size", return_value=5)
     def test_queued_zip_charges_byte_budget_on_queue(
-            self, authorize, _resource_type, _user_id, queue):
+            self, _zip_size, authorize, _resource_type, _user_id, queue):
         """Anonymous zip requests that queue new builds should charge byte budget."""
         storage = Mock()
         resource = Mock(resource_type="CompositeResource")
-        resource.size = 5  # Use resource.size property
         resource.get_s3_storage.return_value = storage
         resource.get_s3_path.return_value = "folder"
         resource.is_folder.return_value = True
@@ -243,14 +333,14 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
     @patch("django_s3.views.get_task_user_id", return_value=None)
     @patch("django_s3.views.check_resource_type")
     @patch("django_s3.views.authorize")
+    @patch("django_s3.views._zip_input_size", return_value=9)
     def test_queued_zip_returns_429_when_byte_budget_exhausted(
-            self, authorize, _resource_type, _user_id, queue):
+            self, _zip_size, authorize, _resource_type, _user_id, queue):
         """When byte budget is exhausted, zip queue request returns 429 without queueing."""
         charge_budget("bytes", 2)  # Leave fewer tokens than the build requires.
 
         storage = Mock()
         resource = Mock(resource_type="CompositeResource")
-        resource.size = 9
         resource.get_s3_storage.return_value = storage
         resource.get_s3_path.return_value = "folder"
         resource.is_folder.return_value = True
@@ -266,12 +356,12 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
     @patch("django_s3.views.get_task_user_id", return_value=None)
     @patch("django_s3.views.check_resource_type")
     @patch("django_s3.views.authorize")
+    @patch("django_s3.views._zip_input_size", return_value=20)
     def test_queued_zip_returns_429_when_oversized(
-            self, authorize, _resource_type, _user_id, queue):
+            self, _zip_size, authorize, _resource_type, _user_id, queue):
         """When a zip exceeds capacity, return 429 without queueing."""
         storage = Mock()
         resource = Mock(resource_type="CompositeResource")
-        resource.size = 20  # Use resource.size property
         resource.get_s3_storage.return_value = storage
         resource.get_s3_path.return_value = "folder"
         resource.is_folder.return_value = True

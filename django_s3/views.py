@@ -21,6 +21,7 @@ from django.contrib.sessions.models import Session
 from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.core.exceptions import ObjectDoesNotExist
+from django.db.models import Q, Sum
 from django.http import (HttpResponse, HttpResponseRedirect,
                          JsonResponse, HttpResponseForbidden, HttpResponseNotFound)
 from django.views.decorators.csrf import csrf_exempt
@@ -46,11 +47,33 @@ from hs_file_types.enums import AggregationMetaFilePath
 logger = logging.getLogger(__name__)
 
 
-def _charge_build_byte_budget(resource, overhead_factor):
+def _zip_input_size(resource, input_path, aggregation_name, is_single_file):
+    """Estimate the resource-file bytes selected by the zip task's S3 prefixes."""
+    aggregation = None
+    if aggregation_name:
+        aggregation = resource.get_aggregation_by_aggregation_name(aggregation_name)
+    elif is_single_file:
+        short_path = input_path.split('/data/contents/', 1)[-1]
+        try:
+            aggregation = resource.get_aggregation_by_name(short_path)
+        except ObjectDoesNotExist:
+            pass
+
+    prefixes = Q(resource_file__startswith=input_path)
+    if aggregation:
+        for path in aggregation.files.values_list("resource_file", flat=True):
+            prefixes |= Q(resource_file__startswith=path)
+
+    files = resource.files.filter(prefixes)
+    for resource_file in files.filter(_size__lt=0):
+        resource_file.calculate_size()
+    return files.aggregate(total=Sum("_size"))["total"] or 0
+
+
+def _charge_build_byte_budget(input_size, overhead_factor):
     """Charge the estimated build size, returning a response only on failure."""
-    resource_size = resource.size or 0
     estimated_output_size = int(min(
-        resource_size * overhead_factor, settings.ANONYMOUS_DOWNLOAD_MAX_ESTIMATED_SIZE
+        (input_size or 0) * overhead_factor, settings.ANONYMOUS_DOWNLOAD_MAX_ESTIMATED_SIZE
     ))
     try:
         budget = charge_budget("bytes", estimated_output_size)
@@ -220,13 +243,12 @@ def _download(request, path, use_async, budget, *args, **kwargs):
 
     if is_zip_request:
         download_path = '/django_s3/rest_download/' + output_path
+        if budget is not None:
+            input_size = _zip_input_size(res, s3_path, aggregation_name, is_sf_request)
+            response = _charge_build_byte_budget(input_size, settings.ANONYMOUS_DOWNLOAD_ZIP_OVERHEAD_FACTOR)
+            if response is not None:
+                return response
         if use_async:
-            # Charge byte budget for new async zip builds (anonymous users only)
-            if budget is not None:
-                response = _charge_build_byte_budget(res, settings.ANONYMOUS_DOWNLOAD_ZIP_OVERHEAD_FACTOR)
-                if response is not None:
-                    return response
-
             user_id = get_task_user_id(request)
             task = create_temp_zip.apply_async((res_id, s3_path, s3_output_path,
                                                 aggregation_name, is_sf_request))
@@ -243,12 +265,6 @@ def _download(request, path, use_async, budget, *args, **kwargs):
                 return JsonResponse(task_dict)
 
         else:  # synchronous creation of download
-            # Charge byte budget for sync zip builds (anonymous users only)
-            if budget is not None:
-                response = _charge_build_byte_budget(res, settings.ANONYMOUS_DOWNLOAD_ZIP_OVERHEAD_FACTOR)
-                if response is not None:
-                    return response
-
             ret_status = create_temp_zip(res_id, s3_path, s3_output_path,
                                          aggregation_name=aggregation_name, sf_zip=is_sf_request)
             if not ret_status:
@@ -291,7 +307,7 @@ def _download(request, path, use_async, budget, *args, **kwargs):
                     # Charge byte budget for new async bag builds (anonymous users only)
                     # Only charge if creating a new bag, not for existing builds in progress
                     if budget is not None:
-                        response = _charge_build_byte_budget(res, settings.ANONYMOUS_DOWNLOAD_BAG_OVERHEAD_FACTOR)
+                        response = _charge_build_byte_budget(res.size, settings.ANONYMOUS_DOWNLOAD_BAG_OVERHEAD_FACTOR)
                         if response is not None:
                             return response
 
@@ -324,7 +340,7 @@ def _download(request, path, use_async, budget, *args, **kwargs):
             else:
                 # Charge byte budget for sync bag builds (anonymous users only)
                 if budget is not None:
-                    response = _charge_build_byte_budget(res, settings.ANONYMOUS_DOWNLOAD_BAG_OVERHEAD_FACTOR)
+                    response = _charge_build_byte_budget(res.size, settings.ANONYMOUS_DOWNLOAD_BAG_OVERHEAD_FACTOR)
                     if response is not None:
                         return response
 
