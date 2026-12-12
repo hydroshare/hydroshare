@@ -52,7 +52,7 @@ class BuildByteBudgetTests(SimpleTestCase):
                         BudgetResult("bytes", 100, 1, 0, expected, 2),
                     ]
                     response = download(request, path, use_async=use_async)
-                    self.assertEqual(response.status_code, 413)
+                    self.assertEqual(response.status_code, 429)
                     self.assertEqual(charge.call_count, 2)
                     charge.assert_called_with("bytes", expected)
 
@@ -67,7 +67,7 @@ class BuildByteBudgetTests(SimpleTestCase):
 
     @patch("django_s3.views.charge_budget")
     def test_rejection_preserves_byte_budget_headers(self, charge):
-        for result, status_code in [(1, 429), (2, 413)]:
+        for result, status_code in [(1, 429), (2, 429)]:
             with self.subTest(result=result):
                 charge.return_value = BudgetResult("bytes", 100, 1, 0, 108, result)
                 response = _charge_build_byte_budget(Mock(size=100), 1.08)
@@ -235,8 +235,8 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
 
         response = download(self.request, "resource/data/contents/folder")
         self.assertEqual(response.status_code, 200)
-        # Charged: 5 bytes * 1.02 overhead = 5.1, rounded to 5
-        self.assertAlmostEqual(float(self.redis.hget(f"{self.prefix}:bytes", "tokens")), 4.9, places=4)
+        # The estimate is truncated to an integer.
+        self.assertAlmostEqual(float(self.redis.hget(f"{self.prefix}:bytes", "tokens")), 5, places=4)
         queue.assert_called_once()
 
     @patch("django_s3.views.create_temp_zip.apply_async")
@@ -246,11 +246,11 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
     def test_queued_zip_returns_429_when_byte_budget_exhausted(
             self, authorize, _resource_type, _user_id, queue):
         """When byte budget is exhausted, zip queue request returns 429 without queueing."""
-        charge_budget("bytes", 1)  # Exhaust byte budget (capacity=10)
+        charge_budget("bytes", 2)  # Leave fewer tokens than the build requires.
 
         storage = Mock()
         resource = Mock(resource_type="CompositeResource")
-        resource.size = 20  # Use resource.size property
+        resource.size = 9
         resource.get_s3_storage.return_value = storage
         resource.get_s3_path.return_value = "folder"
         resource.is_folder.return_value = True
@@ -266,9 +266,9 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
     @patch("django_s3.views.get_task_user_id", return_value=None)
     @patch("django_s3.views.check_resource_type")
     @patch("django_s3.views.authorize")
-    def test_queued_zip_returns_413_when_oversized(
+    def test_queued_zip_returns_429_when_oversized(
             self, authorize, _resource_type, _user_id, queue):
-        """When single zip would exceed capacity, return 413 without queueing."""
+        """When a zip exceeds capacity, return 429 without queueing."""
         storage = Mock()
         resource = Mock(resource_type="CompositeResource")
         resource.size = 20  # Use resource.size property
@@ -278,7 +278,7 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
         authorize.return_value = (resource, True, None)
 
         response = download(self.request, "resource/data/contents/folder")
-        self.assertEqual(response.status_code, 413)
+        self.assertEqual(response.status_code, 429)
         self.assertEqual(response["RateLimit-Resource"], "bytes")
         self.assertNotIn("Retry-After", response)
         queue.assert_not_called()
@@ -306,8 +306,8 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
 
         response = download(self.request, "bags/resource.zip")
         self.assertEqual(response.status_code, 200)
-        # Charged: 4 bytes * 1.08 overhead = 4.32, rounded to 4
-        self.assertAlmostEqual(float(self.redis.hget(f"{self.prefix}:bytes", "tokens")), 5.68, places=4)
+        # The estimate is truncated to an integer.
+        self.assertAlmostEqual(float(self.redis.hget(f"{self.prefix}:bytes", "tokens")), 6, places=4)
         queue.assert_called_once()
 
     @patch("django_s3.views.create_bag_by_s3.apply_async")
@@ -348,11 +348,11 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
     def test_queued_bag_returns_429_when_byte_budget_exhausted(
             self, authorize, _resource_type, _pre_check, _user_id, get_bag_task, queue):
         """When byte budget is exhausted, bag queue request returns 429 without queueing."""
-        charge_budget("bytes", 1)  # Exhaust byte budget
+        charge_budget("bytes", 2)  # Leave fewer tokens than the build requires.
 
         storage = Mock()
         resource = Mock(resource_type="GenericResource")
-        resource.size = 20  # Use resource.size property
+        resource.size = 9
         resource.get_s3_storage.return_value = storage
         resource.bag_path = "bags/resource.zip"
         resource.getAVU.side_effect = lambda k: True if k == "bag_modified" else None
