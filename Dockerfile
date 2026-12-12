@@ -16,6 +16,7 @@ RUN pip install -c /hydroshare/docker-constraints.txt pymongo
 
 RUN pip install -c /hydroshare/docker-constraints.txt django-rest-knox
 RUN pip install -c /hydroshare/docker-constraints.txt django-celery-beat==2.7.0
+RUN pip install -c /hydroshare/docker-constraints.txt google-cloud-recaptcha-enterprise==1.32.0
 
 # installs specific commit until hsmodels gets a full release
 RUN pip install -c /hydroshare/docker-constraints.txt --upgrade git+https://github.com/hydroshare/hsmodels.git@22b7d610814a28065511ff03ba044ad66cc1bc98
