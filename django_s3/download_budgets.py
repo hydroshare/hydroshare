@@ -70,7 +70,7 @@ class BudgetResult:
         if self.result == 2:
             response = HttpResponse(
                 "This file exceeds the anonymous download limit. Sign in to download it.",
-                status=413,
+                status=429,
                 content_type="text/plain",
             )
         else:
