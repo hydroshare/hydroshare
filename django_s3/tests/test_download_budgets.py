@@ -57,7 +57,7 @@ class TokenBucketTests(BudgetTestMixin, SimpleTestCase):
         self.assertAlmostEqual(refilled.remaining, 1, places=4)
         oversized = charge_budget("bytes", 11)
         self.assertEqual(oversized.result, 2)
-        self.assertEqual(oversized.rejection().status_code, 413)
+        self.assertEqual(oversized.rejection().status_code, 429)
         self.assertNotIn("Retry-After", oversized.rejection())
 
     def test_concurrent_requests_cannot_overspend(self):
@@ -135,9 +135,10 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
         authorize.return_value = (resource, True, None)
 
         response = download(self.request, "resource/data/contents/file")
-        self.assertEqual(response.status_code, 413)
+        self.assertEqual(response.status_code, 429)
         self.assertEqual(response["RateLimit-Resource"], "bytes")
         self.assertNotIn("Retry-After", response)
+        self.assertIn(b"Sign in", response.content)
         storage.signed_url.assert_not_called()
         resource.update_download_count.assert_not_called()
 
