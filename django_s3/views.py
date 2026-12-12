@@ -86,6 +86,11 @@ def _charge_build_byte_budget(input_size, overhead_factor):
     return None
 
 
+def _record_bag_download(resource):
+    resource.bag_last_downloaded = datetime.datetime.now(tz.UTC)
+    resource.save(update_fields=["bag_last_downloaded"])
+
+
 def download(request, path, use_async=True,
              *args, **kwargs):
     budget = None
@@ -276,9 +281,6 @@ def _download(request, path, use_async, budget, *args, **kwargs):
             # to be streamed below
 
     elif is_bag_download:
-        now = datetime.datetime.now(tz.UTC)
-        res.bag_last_downloaded = now
-        res.save()
         # Shorten request if it contains extra junk at the end
         bag_file_name = res_id + '.zip'
         output_path = os.path.join('bags', bag_file_name)
@@ -314,6 +316,7 @@ def _download(request, path, use_async, budget, *args, **kwargs):
                     # create the bag
                     task = create_bag_by_s3.apply_async((res_id, ))
                     task_id = task.task_id
+                    _record_bag_download(res)
                     if api_request:
                         return JsonResponse({
                             'bag_status': 'Not ready',
@@ -328,6 +331,7 @@ def _download(request, path, use_async, budget, *args, **kwargs):
                         return JsonResponse(task_dict)
                 else:
                     # bag creation has already started - do NOT charge again
+                    _record_bag_download(res)
                     if api_request:
                         return JsonResponse({
                             'bag_status': 'Not ready',
@@ -357,6 +361,7 @@ def _download(request, path, use_async, budget, *args, **kwargs):
                 'status': "completed",
                 'payload': res.bag_url
             }
+            _record_bag_download(res)
             return JsonResponse(task_dict)
     else:  # regular file download
         # if fetching main metadata files, then these need to be refreshed.
@@ -410,6 +415,8 @@ def _download(request, path, use_async, budget, *args, **kwargs):
     filename = output_path.split('/')[-1]
     res.update_download_count()
     signed_url = istorage.signed_url(s3_output_path, ResponseContentDisposition=f'attachment; filename="{filename}"')
+    if is_bag_download:
+        _record_bag_download(res)
     return HttpResponseRedirect(signed_url)
 
 

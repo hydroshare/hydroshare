@@ -399,6 +399,8 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
         # The estimate is truncated to an integer.
         self.assertAlmostEqual(float(self.redis.hget(f"{self.prefix}:bytes", "tokens")), 6, places=4)
         queue.assert_called_once()
+        self.assertIsNotNone(resource.bag_last_downloaded)
+        resource.save.assert_called_once_with(update_fields=["bag_last_downloaded"])
 
     @patch("django_s3.views.create_bag_by_s3.apply_async")
     @patch("django_s3.views.get_resource_bag_task", return_value=None)
@@ -428,6 +430,8 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
         # NO byte charge since build already in progress
         self.assertFalse(self.redis.exists(f"{self.prefix}:bytes"))
         queue.assert_not_called()
+        self.assertIsNotNone(resource.bag_last_downloaded)
+        resource.save.assert_called_once_with(update_fields=["bag_last_downloaded"])
 
     @patch("django_s3.views.create_bag_by_s3.apply_async")
     @patch("django_s3.views.get_resource_bag_task", return_value=None)
@@ -455,6 +459,89 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
         self.assertEqual(response["RateLimit-Resource"], "bytes")
         self.assertGreater(int(response["Retry-After"]), 0)
         queue.assert_not_called()
+        self.assertIsNone(resource.bag_last_downloaded)
+        resource.save.assert_not_called()
+
+    @patch("django_s3.views.pre_download_resource.send")
+    @patch("django_s3.views.pre_check_bag_flag.send")
+    @patch("django_s3.views.check_resource_type")
+    @patch("django_s3.views.authorize")
+    def test_cached_bag_timestamp_updated_only_after_byte_budget_acceptance(
+            self, authorize, _resource_type, _pre_check, _tracking):
+        resource = Mock(resource_type="GenericResource", bag_path="bags/resource.zip")
+        resource.bag_last_downloaded = None
+        resource.getAVU.return_value = False
+        storage = resource.get_s3_storage.return_value
+        storage.exists.return_value = True
+        storage.size.return_value = 7
+        storage.signed_url.return_value = "https://example.com/signed"
+        authorize.return_value = (resource, True, None)
+
+        accepted = download(self.request, "bags/resource.zip")
+        self.assertEqual(accepted.status_code, 302)
+        self.assertIsNotNone(resource.bag_last_downloaded)
+        resource.save.assert_called_once_with(update_fields=["bag_last_downloaded"])
+
+        resource.bag_last_downloaded = None
+        resource.save.reset_mock()
+        rejected = download(self.request, "bags/resource.zip")
+        self.assertEqual(rejected.status_code, 429)
+        self.assertIsNone(resource.bag_last_downloaded)
+        resource.save.assert_not_called()
+
+    @patch("django_s3.views.create_bag_by_s3", return_value=False)
+    @patch("django_s3.views.pre_check_bag_flag.send")
+    @patch("django_s3.views.check_resource_type")
+    @patch("django_s3.views.authorize")
+    def test_failed_synchronous_bag_build_does_not_update_timestamp(
+            self, authorize, _resource_type, _pre_check, create_bag):
+        resource = Mock(resource_type="GenericResource", bag_path="bags/resource.zip", size=4)
+        resource.bag_last_downloaded = None
+        resource.getAVU.return_value = True
+        authorize.return_value = (resource, True, None)
+
+        response = download(self.request, "bags/resource.zip", use_async=False)
+        self.assertIn(b"Bag cannot be created", response.content)
+        create_bag.assert_called_once_with("resource")
+        self.assertIsNone(resource.bag_last_downloaded)
+        resource.save.assert_not_called()
+
+    @patch("django_s3.views.create_bag_by_s3", return_value=True)
+    @patch("django_s3.views.pre_download_resource.send")
+    @patch("django_s3.views.pre_check_bag_flag.send")
+    @patch("django_s3.views.check_resource_type")
+    @patch("django_s3.views.authorize")
+    def test_successful_synchronous_bag_build_updates_timestamp(
+            self, authorize, _resource_type, _pre_check, _tracking, create_bag):
+        resource = Mock(resource_type="GenericResource", bag_path="bags/resource.zip", size=4)
+        resource.bag_last_downloaded = None
+        resource.getAVU.return_value = True
+        storage = resource.get_s3_storage.return_value
+        storage.size.return_value = 5
+        storage.signed_url.return_value = "https://example.com/signed"
+        authorize.return_value = (resource, True, None)
+
+        response = download(self.request, "bags/resource.zip", use_async=False)
+        self.assertEqual(response.status_code, 302)
+        create_bag.assert_called_once_with("resource")
+        self.assertIsNotNone(resource.bag_last_downloaded)
+        resource.save.assert_called_once_with(update_fields=["bag_last_downloaded"])
+
+    @patch("django_s3.views.pre_check_bag_flag.send")
+    @patch("django_s3.views.check_resource_type")
+    @patch("django_s3.views.authorize")
+    def test_cached_bag_ajax_acceptance_updates_timestamp(self, authorize, _resource_type, _pre_check):
+        resource = Mock(resource_type="GenericResource", bag_path="bags/resource.zip", bag_url="/bags/resource.zip")
+        resource.bag_last_downloaded = None
+        resource.getAVU.return_value = False
+        resource.get_s3_storage.return_value.exists.return_value = True
+        authorize.return_value = (resource, True, None)
+        self.request.META["HTTP_X_REQUESTED_WITH"] = "XMLHttpRequest"
+
+        response = download(self.request, "bags/resource.zip")
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNotNone(resource.bag_last_downloaded)
+        resource.save.assert_called_once_with(update_fields=["bag_last_downloaded"])
 
     def test_redis_failure_fails_closed_for_anonymous_only(self):
         with patch("django_s3.views.charge_budget", side_effect=ConnectionError("unavailable")), \
