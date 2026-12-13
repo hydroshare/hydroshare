@@ -150,3 +150,20 @@ class TestGetCitation(MockS3TestCaseMixin, TestCase):
         name = "  John   Morley   Smith  "
         parsed_name = self.res.parse_citation_name(name.strip(), is_non_hs_user=True)
         self.assertEqual(parsed_name, 'Smith, J. M., ')
+
+    def test_parse_citation_name_with_suffix(self):
+        for name in ("John Smith Jr", "John Smith Jr.", "John Smith, Jr.", "John Smith jr"):
+            parsed_name = self.res.parse_citation_name(name, is_non_hs_user=True)
+            self.assertEqual(parsed_name, 'Smith Jr., J., ', msg=name)
+
+        parsed_name = self.res.parse_citation_name("John Morley Smith III", is_non_hs_user=True)
+        self.assertEqual(parsed_name, 'Smith III, J. M., ')
+
+        parsed_name = self.res.parse_citation_name("John Smith Sr", is_non_hs_user=True)
+        self.assertEqual(parsed_name, 'Smith Sr., J., ')
+
+        parsed_name = self.res.parse_citation_name("Victor V", is_non_hs_user=True)
+        self.assertEqual(parsed_name, 'V, V., ')
+
+        parsed_name = self.res.parse_citation_name("Jr", is_non_hs_user=True)
+        self.assertEqual(parsed_name, 'Jr, ')
