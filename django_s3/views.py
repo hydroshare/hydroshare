@@ -414,7 +414,11 @@ def _download(request, path, use_async, budget, *args, **kwargs):
     # OR the user specifically requested a non-proxied download.
     filename = output_path.split('/')[-1]
     res.update_download_count()
-    signed_url = istorage.signed_url(s3_output_path, ResponseContentDisposition=f'attachment; filename="{filename}"')
+    signed_url = istorage.signed_url(
+        s3_output_path,
+        expire=settings.DOWNLOAD_PRESIGNED_URL_EXPIRY_SECONDS,
+        ResponseContentDisposition=f'attachment; filename="{filename}"'
+    )
     if is_bag_download:
         _record_bag_download(res)
     return HttpResponseRedirect(signed_url)
