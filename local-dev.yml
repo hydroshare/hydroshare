@@ -137,6 +137,7 @@ services:
       - "5555:5555"
     volumes:
       - ".:/hydroshare"
+      - "share_vol:/shared_tmp"
     links:
       - pgbouncer:pgbouncer
     depends_on:
