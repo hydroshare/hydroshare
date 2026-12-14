@@ -381,15 +381,17 @@ class S3Storage(S3Storage):
         s3_object = self.connection(zone).Object(bucket, s3_bucket_name)
         return s3_object.e_tag.strip('"')
 
-    def download_file(self, s3_bucket_name, local_file_path):
+    def download_file(self, s3_bucket_name, local_file_path, callback=None):
         """
         Download file from S3 bucket to local file path
         :param s3_bucket_name: the data object name with full collection path in order to locate data object from
         current working directory
         :param local_file_path: the local file path to download the file to
+        :param callback: (optional) called with the number of bytes transferred in each chunk
         """
         bucket, zone = bucket_and_zone(s3_bucket_name)
-        self.connection(zone).Bucket(bucket).download_file(s3_bucket_name, local_file_path)
+        extra = {'Callback': callback} if callback else {}
+        self.connection(zone).Bucket(bucket).download_file(s3_bucket_name, local_file_path, **extra)
 
     def signed_url(self, name, **kwargs):
         return super().url(name.strip("/"), kwargs)

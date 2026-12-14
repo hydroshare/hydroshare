@@ -120,6 +120,11 @@ urlpatterns = [
             views.get_metadata,
             name="get_file_metadata"),
 
+    path('_internal/<str:resource_id>/timeseries/series/', views.timeseries_series,
+         name="timeseries_series"),
+    path('_internal/<str:resource_id>/timeseries/values/', views.timeseries_values,
+         name="timeseries_values"),
+
     re_path(r'^_internal/(?P<file_type_id>[0-9]+)/(?P<series_id>[A-Za-z0-9-]+)/'
             r'(?P<resource_mode>[a-z]+)/'
             r'get-timeseries-file-metadata/$',

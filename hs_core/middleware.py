@@ -1,3 +1,5 @@
+import re
+
 from django.http import HttpResponse
 from django.conf import settings
 from django.utils.deprecation import MiddlewareMixin
@@ -47,4 +49,20 @@ class RobotsIndexMiddleware(MiddlewareMixin):
         if content_type == "text/html":
             response["X-Robots-Tag"] = "noindex"
 
+        return response
+
+
+class CrossOriginIsolationMiddleware:
+    """Cross-origin isolate resource landing pages so the time series viewer can use SharedArrayBuffer."""
+
+    LANDING_PAGE = re.compile(r'^/resource/[A-Za-z0-9]+/?$')
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        response = self.get_response(request)
+        if self.LANDING_PAGE.match(request.path):
+            response.setdefault('Cross-Origin-Opener-Policy', 'same-origin')
+            response.setdefault('Cross-Origin-Embedder-Policy', 'credentialless')
         return response

@@ -82,3 +82,40 @@
     height: 70vh;
     border: 0;
 }
+
+.timeseries-viewer-modal {
+    width: 96vw;
+    max-width: 1600px;
+    margin: 16px auto;
+}
+
+.timeseries-viewer-modal .modal-content {
+    display: flex;
+    flex-direction: column;
+    height: calc(100vh - 32px);
+    overflow: hidden;
+}
+
+.timeseries-viewer-modal .modal-header {
+    flex: 0 0 auto;
+    padding: 10px 16px;
+}
+
+#timeseries-viewer-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+#timeseries-viewer-body > .ts-viewer {
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.timeseries-viewer-message {
+    padding: 48px 0;
+    text-align: center;
+}

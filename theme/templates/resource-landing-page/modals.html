@@ -1725,6 +1725,20 @@
     </div>
 </div>
 
+<div class="modal fade" id="timeseries-viewer-dialog" tabindex="-1" role="dialog" aria-labelledby="timeseries-viewer-title"
+     aria-hidden="true" data-module-url="{% static 'js/vendor/timeseries-viewer/timeseries-viewer.js' %}"
+     data-css-url="{% static 'js/vendor/timeseries-viewer/timeseries-viewer.css' %}">
+    <div class="modal-dialog timeseries-viewer-modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <button type="button" class="close" data-dismiss="modal" aria-hidden="true">&times;</button>
+                <h4 class="modal-title" id="timeseries-viewer-title"></h4>
+            </div>
+            <div class="modal-body" id="timeseries-viewer-body"></div>
+        </div>
+    </div>
+</div>
+
 <div class="modal fade in" id="get-file-url-dialog" tabindex="-1" role="dialog"
      aria-labelledby="rename" aria-hidden="false">
     <div class="modal-dialog">
