@@ -27,9 +27,7 @@ from django.db.models import Q, Sum
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 from django.forms.models import model_to_dict
-from django.template.defaultfilters import filesizeformat, floatformat
 from django.urls import reverse
-from django.utils import dateformat
 from django.utils.timezone import now
 from django_s3.exceptions import SessionException
 from dominate.tags import div, h4, legend, table, tbody, td, th, tr
@@ -2088,97 +2086,19 @@ def short_id():
     return uuid4().hex
 
 
-def _creator_to_schemaorg_dict(cr):
-    """Convert a single creator metadata dict to a schema.org Person/Organization dict."""
-    from hs_core.templatetags.hydroshare_tags import name_without_commas
-
-    cr_dict = {}
-    urls = []
-    identifiers = []
-    if cr['email']:
-        cr_dict["email"] = cr['email']
-    if cr['address']:
-        cr_dict["address"] = {
-            "@type": "PostalAddress",
-            "streetAddress": cr['address']
-        }
-    if cr['name']:
-        cr_dict["@type"] = "Person"
-        cr_dict["name"] = name_without_commas(cr['name'])
-        if cr['organization']:
-            cr_dict["affiliation"] = {
-                "@type": "Organization",
-                "name": cr['organization']
-            }
-    else:
-        cr_dict["@type"] = "Organization"
-        cr_dict["name"] = cr['organization']
-
-    if cr['relative_uri']:
-        if cr['name']:
-            # append www.hydroshare.org since schema.org script is only embedded in production
-            urls.append("https://www.hydroshare.org" + cr['relative_uri'])
-        else:
-            # organization
-            urls.append(cr['relative_uri'])
-    if cr['homepage']:
-        urls.append(cr['homepage'])
-    if cr['identifiers']:
-        for k in cr['identifiers']:
-            identifier_value = cr['identifiers'][k]
-            urls.append(identifier_value)
-            identifiers.append(identifier_value)
-    if len(identifiers) == 1:
-        cr_dict['identifier'] = identifiers[0]
-        cr_dict['sameAs'] = identifiers[0]
-    elif len(identifiers) > 1:
-        cr_dict['identifier'] = identifiers
-        cr_dict['sameAs'] = identifiers
-    if len(urls) == 1:
-        cr_dict['url'] = urls[0]
-    elif len(urls) > 1:
-        cr_dict['url'] = urls
-    return cr_dict
-
-
-def _build_contact_point_dict(creator):
-    """Build a ContactPoint dict from a raw creator dict, or return None if no name/org."""
-    from hs_core.templatetags.hydroshare_tags import name_without_commas
-
-    contact_point = {'@type': 'ContactPoint'}
-
-    creator_name = creator.get('name')
-    creator_organization = creator.get('organization')
-    if creator_name:
-        contact_point['name'] = name_without_commas(creator_name)
-    elif creator_organization:
-        contact_point['name'] = creator_organization
-    else:
-        return None
-
-    if creator.get('email'):
-        contact_point['email'] = creator['email']
-    if creator.get('phone'):
-        contact_point['telephone'] = creator['phone']
-
-    identifiers = []
-    if creator.get('identifiers'):
-        identifiers = [value for value in creator.get('identifiers').values() if value]
-
-    urls = []
-    if creator.get('relative_uri') and creator_name:
-        urls.append('https://www.hydroshare.org' + creator.get('relative_uri'))
-    if creator.get('homepage'):
-        urls.append(creator.get('homepage'))
-    urls.extend(identifiers)
-
-    unique_urls = list(dict.fromkeys(urls))
-    if len(unique_urls) == 1:
-        contact_point['url'] = unique_urls[0]
-    elif len(unique_urls) > 1:
-        contact_point['url'] = unique_urls
-
-    return contact_point
+# science-on-schema.org checksum terms, see
+# https://github.com/ESIPFed/science-on-schema.org/blob/main/guides/Dataset.md#checksum
+# written as full IRIs so the JSON-LD @context does not need an 'spdx' prefix
+SPDX_CHECKSUM = "http://spdx.org/rdf/terms#checksum"
+SPDX_CHECKSUM_TYPE = "http://spdx.org/rdf/terms#Checksum"
+SPDX_CHECKSUM_VALUE = "http://spdx.org/rdf/terms#checksumValue"
+SPDX_ALGORITHM = "http://spdx.org/rdf/terms#algorithm"
+SPDX_ALGORITHM_MD5 = "http://spdx.org/rdf/terms#checksumAlgorithm_md5"
+MD5_HEX_PATTERN = re.compile(r"[0-9a-fA-F]{32}")
+# User metadata (ScientificDataset) fields that are not schema.org properties. They stay in user_metadata.json /
+# dataset_metadata.json but are left out of the landing page JSON-LD tag. 'relation' holds the relation types
+# other than isPartOf/hasPart, which validator.schema.org reports as INVALID_PREDICATE on a Dataset.
+NON_SCHEMAORG_USER_METADATA_FIELDS = ("relation",)
 
 
 class ResourceManager(PageManager):
@@ -2366,22 +2286,79 @@ class AbstractResource(ResourcePermissionsMixin, ResourceS3Mixin):
         self.write_user_metadata_json_file()
         self.write_system_metadata_json_file()
 
-    def write_user_metadata_json_file(self):
-        """Write user metadata JSON file to resource .hsmetadata directory in S3"""
-        istorage = self.get_s3_storage()
-        user_metadata_path = f"{self.short_id}/.hsmetadata/user_metadata.json"
-        hs_json = self.metadata.get_json().model_dump_json(indent=2)
-        hs_json = json.loads(hs_json)  # validate json
+    def get_schemaorg_user_metadata(self):
+        """Return the resource's user metadata as a schema.org ``ScientificDataset`` model.
+
+        This is the single source of truth shared by ``user_metadata.json`` (and hence
+        ``dataset_metadata.json``) and the landing page JSON-LD tag (``get_schemaorg_dict``).
+        It reads from the database, so it reflects user edits immediately.
+        """
+        from hs_core.hydroshare_schemaorg_adapter import HydroshareMetadataAdapter
+
+        hs_json = json.loads(self.metadata.get_json().model_dump_json())
         # sharing_status is used by the adapter to derive the schema.org creativeWorkStatus
         hs_json['sharing_status'] = self.raccess.sharing_status
         # TODO find a better way to call the composite resource aggregation types property
         hs_json['content_types'] = [self.resource_type]
         if self.resource_type == 'CompositeResource':
             from hs_composite_resource.models import CompositeResource
-            res = CompositeResource.objects.get(id=self.id)
+            res = self if isinstance(self, CompositeResource) else CompositeResource.objects.get(id=self.id)
             hs_json['content_types'] = list(set(res.aggregation_type_names).union({self.resource_type}))
-        from hs_core.hydroshare_schemaorg_adapter import HydroshareMetadataAdapter
-        hs_json = HydroshareMetadataAdapter.to_catalog_record(hs_json, resource_id=self.short_id).model_dump(
+        return HydroshareMetadataAdapter.to_catalog_record(hs_json, resource_id=self.short_id)
+
+    def get_schemaorg_distribution(self):
+        """Return the schema.org ``distribution`` (the resource BagIt archive) as a list of one dict.
+
+        It is system metadata, written to ``system_metadata.json`` and included in the landing page JSON-LD tag.
+        """
+        from hs_cloudnative_schemas.schema.base import DataDownload
+        from hs_core.hydroshare.utils import current_site_url
+
+        title = self.metadata.title
+        download = {
+            "name": f"{title.value if title else ''} (BagIt Archive)".strip(),
+            "description": "Zipped BagIt Bag containing the HydroShare Resource",
+            "contentUrl": f"{current_site_url()}/hsapi/resource/{self.short_id}/",
+            "encodingFormat": "application/zip",
+            # size of the resource content files; the bag itself is created on demand
+            "contentSize": f"{self.size / 1000:.3f} KB",
+        }
+        # bag_checksum is the MD5 computed while zipping the bag (create_bag_by_s3). Bags created before
+        # that stored the S3 ETag, which for a multipart upload is not an MD5 ('<hex>-<parts>'), so only
+        # include it when it is a real MD5
+        if self.raccess.published and self.bag_checksum and MD5_HEX_PATTERN.fullmatch(self.bag_checksum):
+            # checksum as per science-on-schema.org, using full SPDX IRIs so that @context
+            # does not need an 'spdx' prefix
+            download[SPDX_CHECKSUM] = [{
+                "@type": SPDX_CHECKSUM_TYPE,
+                SPDX_CHECKSUM_VALUE: self.bag_checksum,
+                SPDX_ALGORITHM: {"@id": SPDX_ALGORITHM_MD5},
+            }]
+        return [DataDownload(**download).model_dump(mode='json', by_alias=True, exclude_none=True)]
+
+    def get_schemaorg_system_metadata(self):
+        """Return the schema.org compliant system metadata: dates and distribution.
+
+        Shared by ``system_metadata.json`` and the landing page JSON-LD tag.
+        """
+        published_date = self.metadata.dates.filter(type='published').first()
+        return {
+            # https://schema.org/dateCreated
+            "dateCreated": self.created.isoformat(),
+            # https://schema.org/dateModified
+            "dateModified": self.updated.isoformat(),
+            # https://schema.org/datePublished
+            "datePublished": published_date.start_date.isoformat() if published_date else None,
+            # https://schema.org/distribution
+            "distribution": self.get_schemaorg_distribution(),
+        }
+
+    def write_user_metadata_json_file(self):
+        """Write user metadata JSON file to resource .hsmetadata directory in S3"""
+        istorage = self.get_s3_storage()
+        user_metadata_path = f"{self.short_id}/.hsmetadata/user_metadata.json"
+        # dates are system metadata (see write_system_metadata_json_file)
+        hs_json = self.get_schemaorg_user_metadata().model_dump(
             exclude={'dateCreated', 'dateModified', 'datePublished'}, by_alias=True
         )
         hs_json = json.dumps(hs_json, indent=2, default=str)
@@ -2396,18 +2373,11 @@ class AbstractResource(ResourcePermissionsMixin, ResourceS3Mixin):
         hs_extract merges this file into the resource's dataset_metadata.json,
         so every key below ends up in the published JSON-LD and the Discover (MongoDB) catalog.
         """
-        published_date = self.metadata.dates.filter(type='published').first()
         json_dict = {
             # NOT schema.org compliant - no schema.org property 'resource_id'
             "resource_id": self.short_id,
             # NOT schema.org compliant - no schema.org property 'doi'
             "doi": self.doi,
-            # schema.org compliant - https://schema.org/dateCreated
-            "dateCreated": self.created.isoformat(),
-            # schema.org compliant - https://schema.org/dateModified
-            "dateModified": self.updated.isoformat(),
-            # schema.org compliant - https://schema.org/datePublished
-            "datePublished": published_date.start_date.isoformat() if published_date else None,
             # NOT schema.org compliant - no schema.org property 'viewCount'. Used by Discover for "Most Viewed"
             # sorting (hs_rest_api/discovery_atlas.py)
             "viewCount": self.view_count,
@@ -2419,7 +2389,9 @@ class AbstractResource(ResourcePermissionsMixin, ResourceS3Mixin):
                 "discoverable": self.raccess.discoverable,
                 "published": self.raccess.published,
                 "shareable": self.raccess.shareable
-            }
+            },
+            # schema.org compliant - dateCreated, dateModified, datePublished and distribution
+            **self.get_schemaorg_system_metadata(),
         }
         istorage = self.get_s3_storage()
         system_metadata_path = f"{self.short_id}/.hsmetadata/system_metadata.json"
@@ -3327,241 +3299,18 @@ class AbstractResource(ResourcePermissionsMixin, ResourceS3Mixin):
 
     def get_schemaorg_dict(self):
         """Build the schema.org/JSON-LD dict shown in the resource landing page's
-        ``<script id="schemaorg">`` tag, using ``cached_metadata`` as the data source.
+        ``<script id="schemaorg">`` tag.
+
+        Built from the same sources as ``dataset_metadata.json`` (user metadata merged with the
+        schema.org system metadata), but read from the database rather than the S3 files, which
+        may lag behind edits. Non-schema.org fields (NON_SCHEMAORG_USER_METADATA_FIELDS) are omitted.
         """
-        self.refresh_from_db(fields=['cached_metadata'])
-        md = self.cached_metadata
-        raccess = self.raccess
-        published = raccess.published
-        short_id = self.short_id
-        hs_resource_url = f"https://www.hydroshare.org/resource/{short_id}"
-        doi_url = f"https://doi.org/10.4211/hs.{short_id}"
-
-        if published:
-            schemaorg = {
-                "@context": "https://schema.org",
-                "schemaVersion": "http://datacite.org/schema/kernel-4",
-                "@id": f"{doi_url}#schemaorg",
-                "sameAs": hs_resource_url,
-                "url": doi_url,
-            }
-        else:
-            schemaorg = {
-                "@context": "https://schema.org",
-                "schemaVersion": "http://datacite.org/schema/kernel-4",
-                "@id": f"{hs_resource_url}#schemaorg",
-                "url": hs_resource_url,
-            }
-
-        title = md.get('title') or {}
-        abstract = md.get('abstract') or {}
-        schemaorg["@type"] = "Dataset"
-        schemaorg["additionalType"] = md.get('type')
-        schemaorg["name"] = title.get('value')
-        schemaorg["description"] = abstract.get('value')
-        schemaorg["keywords"] = md.get('subjects', [])
-
-        is_replaced_by = self.get_relation_version_res_url(RelationTypes.isReplacedBy)
-        if published:
-            creative_work_status = "Published"
-        elif raccess.public:
-            creative_work_status = "Public"
-        elif raccess.discoverable:
-            creative_work_status = "Discoverable"
-        elif is_replaced_by:
-            creative_work_status = "Obsolete"
-        else:
-            creative_work_status = "Private"
-        schemaorg["creativeWorkStatus"] = creative_work_status
-
-        schemaorg["inLanguage"] = "en-US"
-
-        identifiers = md.get('identifiers', [])
-        if published:
-            identifier_list = [
-                {
-                    "@id": doi_url,
-                    "@type": "PropertyValue",
-                    "propertyID": "https://registry.identifiers.org/registry/doi",
-                    "url": doi_url,
-                    "value": f"doi:10.4211/hs.{short_id}",
-                },
-                hs_resource_url,
-            ]
-            identifier_list.extend(
-                {
-                    "@type": "PropertyValue",
-                    "propertyID": identifier.get('name'),
-                    "value": identifier.get('url'),
-                }
-                for identifier in identifiers
-                if identifier.get('name') not in ('hydroShareIdentifier', 'doi')
-            )
-        else:
-            identifier_list = [hs_resource_url]
-            identifier_list.extend(
-                {
-                    "@type": "PropertyValue",
-                    "propertyID": identifier.get('name'),
-                    "value": identifier.get('url'),
-                }
-                for identifier in identifiers
-                if identifier.get('name') != 'hydroShareIdentifier'
-            )
-        schemaorg["identifier"] = identifier_list
-
-        creators = md.get('creators', [])
-        sorted_creators = sorted(
-            creators, key=lambda c: c.get('order') if c.get('order') is not None else 999999)
-        creator_list = [_creator_to_schemaorg_dict(cr) for cr in sorted_creators]
-        if sorted_creators:
-            contact_point = _build_contact_point_dict(sorted_creators[0])
-            if contact_point:
-                creator_list[0]['contactPoint'] = contact_point
-        schemaorg["creator"] = creator_list
-
-        contributors = md.get('contributors', [])
-        if contributors:
-            schemaorg["contributor"] = [_creator_to_schemaorg_dict(cr) for cr in contributors]
-
-        temporal_coverage = md.get('temporal_coverage')
-        if temporal_coverage:
-            schemaorg["temporalCoverage"] = "{}/{}".format(
-                temporal_coverage.get('start_date'), temporal_coverage.get('end_date'))
-
-        spatial_coverage = md.get('spatial_coverage')
-        if spatial_coverage and spatial_coverage.get('exists'):
-            if spatial_coverage.get('type') == 'point':
-                geo = {
-                    "@type": "GeoCoordinates",
-                    "latitude": float(floatformat(spatial_coverage.get('north'), 4)),
-                    "longitude": float(floatformat(spatial_coverage.get('east'), 4)),
-                }
-            else:
-                geo = {
-                    "@type": "GeoShape",
-                    "box": "{} {} {} {}".format(
-                        floatformat(spatial_coverage.get('southlimit'), 4),
-                        floatformat(spatial_coverage.get('westlimit'), 4),
-                        floatformat(spatial_coverage.get('northlimit'), 4),
-                        floatformat(spatial_coverage.get('eastlimit'), 4),
-                    ),
-                }
-            spatial_coverage_dict = {"@type": "Place"}
-            if spatial_coverage.get('name'):
-                spatial_coverage_dict["name"] = spatial_coverage.get('name')
-            spatial_coverage_dict["geo"] = geo
-            schemaorg["spatialCoverage"] = spatial_coverage_dict
-
-        if published:
-            publisher = md.get('publisher') or {}
-            schemaorg["publisher"] = {
-                "@type": "Organization",
-                "@id": "https://ror.org/003b04c03",
-                "name": publisher.get('name') or "CUAHSI",
-                "identifier": "https://ror.org/003b04c03",
-                "sameAs": "https://ror.org/003b04c03",
-                "url": publisher.get('url') or "https://www.cuahsi.org",
-            }
-
-        schemaorg["provider"] = {
-            "@id": "https://www.hydroshare.org",
-            "@type": "Organization",
-            "name": "HydroShare",
-            "url": "https://www.hydroshare.org",
-        }
-        schemaorg["includedInDataCatalog"] = {
-            "@type": "DataCatalog",
-            "name": "HydroShare",
-            "url": "https://www.hydroshare.org/search/",
-        }
-
-        rights = md.get('rights') or {}
-        rights_statement = rights.get('statement')
-        rights_url = rights.get('url')
-        if rights_statement or rights_url:
-            license_dict = {"@type": "CreativeWork"}
-            if rights_statement and rights_url:
-                license_dict["text"] = rights_statement
-                license_dict["url"] = rights_url
-            elif rights_statement:
-                license_dict["text"] = rights_statement
-                license_dict["name"] = "Customized license"
-            else:
-                license_dict["url"] = rights_url
-            schemaorg["license"] = license_dict
-
-        if raccess.public:
-            schemaorg["isAccessibleForFree"] = True
-
-        schemaorg["citation"] = self.get_citation(forceHydroshareURI=False)
-
-        funding_agencies = md.get('funding_agencies') or []
-        if funding_agencies:
-            schemaorg["funding"] = [
-                {
-                    "@type": "Grant",
-                    "identifier": agency.get('award_number')
-                    if agency.get('award_number') is not None else "",
-                    "name": agency.get('award_title')
-                    if agency.get('award_title') is not None else "",
-                    "funder": {
-                        "@type": "Organization",
-                        "name": agency.get('agency_name'),
-                        "identifier": agency.get('agency_url')
-                        if agency.get('agency_url') is not None else "",
-                    },
-                }
-                for agency in funding_agencies
-            ]
-
-        schemaorg["dateCreated"] = dateformat.format(self.created, 'c')
-        schemaorg["dateModified"] = dateformat.format(self.last_updated, 'c')
-        if published:
-            published_date_element = self.metadata.dates.filter(type='published').first()
-            if published_date_element:
-                schemaorg["datePublished"] = dateformat.format(published_date_element.start_date, 'c')
-
-        formats = self.metadata.formats.all()
-        if formats:
-            schemaorg["encodingFormat"] = [format_obj.value for format_obj in formats]
-
-        schemaorg["subjectOf"] = {
-            "@type": "DataDownload",
-            "name": "resourcemetadata.xml",
-            "description": "Dublin Core Metadata Document Describing the Dataset",
-            "url": f"https://www.hydroshare.org/hsapi/resource/{short_id}/scimeta/",
-            "encodingFormat": "application/rdf+xml",
-        }
-
-        distribution = {
-            "@type": "DataDownload",
-            "name": f"{title.get('value')} (BagIt Archive)",
-            "contentSize": filesizeformat(self.size),
-            "encodingFormat": "application/zip",
-            "contentUrl": f"https://www.hydroshare.org/hsapi/resource/{short_id}/",
-            "description": "Zipped BagIt Bag containing the HydroShare Resource",
-            "dateModified": dateformat.format(self.last_updated, 'c'),
-        }
-        if published:
-            distribution["identifier"] = [
-                hs_resource_url,
-                {
-                    "@type": "PropertyValue",
-                    "additionalType": [
-                        "http://www.wikidata.org/entity/Q185235",
-                        "http://id.loc.gov/vocabulary/preservation/cryptographicHashFunctions/md5",
-                    ],
-                    "identifier": f"md5:{self.bag_checksum}",
-                    "propertyID": "MD5",
-                    "value": self.bag_checksum,
-                },
-            ]
-        else:
-            distribution["identifier"] = [hs_resource_url]
-        schemaorg["distribution"] = distribution
-
-        return schemaorg
+        user_metadata = self.get_schemaorg_user_metadata().model_dump(
+            mode='json', by_alias=True, exclude_none=True, exclude=set(NON_SCHEMAORG_USER_METADATA_FIELDS)
+        )
+        # leave out unset system metadata (datePublished of an unpublished resource) rather than show nulls
+        system_metadata = {k: v for k, v in self.get_schemaorg_system_metadata().items() if v is not None}
+        return {**user_metadata, **system_metadata}
 
     @classmethod
     def get_supported_upload_file_types(cls):
@@ -5191,15 +4940,10 @@ class BaseResource(Page, AbstractResource):
         Raises SessionException if S3 fails.
         """
         # trigger file size read for files that haven't been set yet
-        res_size = 0
-        if self.files.count() > 0:
-            for f in self.files.filter(_size__lt=0):
-                f.calculate_size()
-            # compute the total file size for the resource
-            res_size_dict = self.files.aggregate(Sum('_size'))
-            res_size = res_size_dict['_size__sum']
-
-        return res_size
+        for f in self.files.filter(_size__lt=0):
+            f.calculate_size()
+        # compute the total file size for the resource (the sum is None when there are no files)
+        return self.files.aggregate(Sum('_size'))['_size__sum'] or 0
 
     @property
     def verbose_name(self):
@@ -5514,6 +5258,10 @@ class CoreMetaData(models.Model, RDF_MetaData_Mixin):
     @property
     def resource(self):
         """Return base resource object that the metadata defines."""
+        # set by get_rdf_graph, which would otherwise look up the resource several times
+        rdf_graph_resource = getattr(self, '_rdf_graph_resource', None)
+        if rdf_graph_resource is not None:
+            return rdf_graph_resource
         return BaseResource.objects.filter(object_id=self.id).first()
 
     @property
@@ -5607,6 +5355,14 @@ class CoreMetaData(models.Model, RDF_MetaData_Mixin):
         res.save()
 
     def get_rdf_graph(self):
+        # look up the resource once for the whole graph build (see the resource property)
+        self._rdf_graph_resource = self.resource
+        try:
+            return self._build_rdf_graph()
+        finally:
+            self._rdf_graph_resource = None
+
+    def _build_rdf_graph(self):
         graph = super(CoreMetaData, self).get_rdf_graph()
 
         subject = self.rdf_subject()

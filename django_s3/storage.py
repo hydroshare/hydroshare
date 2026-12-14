@@ -1,3 +1,5 @@
+import hashlib
+import io
 import os
 import tempfile
 import zipfile
@@ -38,6 +40,28 @@ folder_delimiter = "|||||||"
 # largest copy source AWS accepts in a single CopyObject (5GiB)
 COPY_OBJECT_MAX_SIZE = 5 * 1024 ** 3
 logger = logging.getLogger(__name__)
+
+
+class _MD5Writer:
+    """Pass-through file writer that computes the MD5 of everything written through it."""
+
+    def __init__(self, file_obj):
+        self._file_obj = file_obj
+        self.md5 = hashlib.md5()
+
+    def write(self, data):
+        self.md5.update(data)
+        return self._file_obj.write(data)
+
+    def seekable(self):
+        return False
+
+    def seek(self, *args):
+        # unseekable (as the S3 multipart writer is), so zipfile never rewrites bytes already hashed
+        raise io.UnsupportedOperation("seek")
+
+    def __getattr__(self, name):
+        return getattr(self._file_obj, name)
 
 
 @deconstructible
@@ -103,13 +127,15 @@ class S3Storage(S3Storage):
 
         return (directories, files, file_sizes)
 
-    def zipup(self, out_name, *in_names, in_prefix=None):
+    def zipup(self, out_name, *in_names, in_prefix=None, compute_md5=False):
         """
         run command to generate zip file for the bag
         :param out_name: the output zipped file name
         :param in_names: input parameters to indicate one or more collection paths to generate zip
         :param in_prefix: the prefix of the input files to be zipped
-        :return: None
+        :param compute_md5: if True, compute the MD5 of the zip file while it is written
+        :return: the MD5 hex digest of the zip file if compute_md5 is True, otherwise None. (The zip is
+            uploaded in parts, so its S3 ETag is not an MD5.)
         """
         def chunk_request(zip_archive_file, bucket, key, zone):
             chunk_size = getattr(settings, "S3_STREAM_ZIP_CHUNKING_SIZE", 1024 * 1024 * 256)  # 256MB
@@ -142,7 +168,8 @@ class S3Storage(S3Storage):
 
         try:
             with open(f's3://{out_bucket}/{out_name}', 'wb',
-                      transport_params={'client': self.connection(out_zone).meta.client}) as out_file:
+                      transport_params={'client': self.connection(out_zone).meta.client}) as s3_out_file:
+                out_file = _MD5Writer(s3_out_file) if compute_md5 else s3_out_file
                 with zipfile.ZipFile(out_file, 'w', zipfile.ZIP_DEFLATED) as zip_archive:
                     for in_name in in_names:
                         # TODO: check if zip file location will always be in the same bucket as the output file.
@@ -160,6 +187,7 @@ class S3Storage(S3Storage):
                             relative_path = file_key.key[len(in_prefix):].strip("/")
                             with zip_archive.open(relative_path, 'w', force_zip64=True) as zip_archive_file:
                                 chunk_request(zip_archive_file, in_bucket_name, file_key.key, in_zone)
+            return out_file.md5.hexdigest() if compute_md5 else None
         except ClientError as e:
             if "An error occurred (InvalidRequest) when calling the CompleteMultipartUpload operation:" in str(e):
                 raise QuotaException("Bucket quota exceeded. Please contact your system administrator.")

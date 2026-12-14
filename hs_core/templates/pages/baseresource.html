@@ -17,9 +17,11 @@
 
 
 {# ======= JSON-LD Structure ======= #}
+{% if schemaorg_json %}
 <script id="schemaorg" type="application/ld+json">
 {{ schemaorg_json|json_dumps:4|safe }}
 </script>
+{% endif %}
 {% endblock %}
 
 {% block main %}

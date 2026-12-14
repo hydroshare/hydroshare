@@ -855,12 +855,22 @@ def create_bag_by_s3(resource_id, create_zip=True):
             try:
                 if istorage.exists(bag_path):
                     istorage.delete(bag_path)
-                istorage.zipup(bag_path, bagit_input_path)
+                published = res.raccess.published
+                # the bag checksum is only used (in the schema.org distribution) for published resources
+                bag_md5 = istorage.zipup(bag_path, bagit_input_path, compute_md5=published)
                 res.setAVU("bag_modified", False)
-                if res.raccess.published:
-                    # compute checksum to meet DataONE distribution requirement
-                    chksum = istorage.checksum(bag_path)
-                    res.bag_checksum = chksum
+                if published:
+                    # checksum to meet DataONE distribution requirement. This is the MD5 computed while
+                    # zipping: the bag is written as an S3 multipart upload (even when small), so its S3 ETag
+                    # is not an MD5.
+                    res.bag_checksum = bag_md5
+                    # the checksum is part of the schema.org distribution in system metadata - so re-generate it.
+                    # The bag is already built and marked clean, so a failure here must not fail the bag download.
+                    try:
+                        res.write_system_metadata_json_file()
+                    except Exception:
+                        logger.exception(f"Failed to write system metadata for published resource "
+                                         f"{resource_id} after creating its bag")
                 res.update_download_count()
                 return istorage.signed_url(bag_path)
             except SessionException as ex:
@@ -1158,7 +1168,12 @@ def set_resource_files_system_metadata(resource_id):
     these metadata in db
     """
     resource = utils.get_resource_by_shortkey(resource_id)
-    res_files = resource.files.exclude(_size__gte=0).all()
+    # not only files without a size: resource.size (e.g., when writing system_metadata.json) may have set the
+    # size of a new file already, but not its checksum and modified time. Files with size 0 are missing in S3.
+    res_files = resource.files.filter(
+        Q(_checksum__isnull=True)
+        | Q(_modified_time__isnull=True)
+        | Q(_size__lt=0)).exclude(_size=0).all()
     for res_file in res_files:
         res_file.set_system_metadata(resource=resource, save=False)
 
