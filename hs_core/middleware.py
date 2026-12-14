@@ -56,6 +56,8 @@ class CrossOriginIsolationMiddleware:
     """Cross-origin isolate resource landing pages so the time series viewer can use SharedArrayBuffer."""
 
     LANDING_PAGE = re.compile(r'^/resource/[A-Za-z0-9]+/?$')
+    # Embedded in the landing page, so it must opt into the same embedder policy.
+    EMBEDDED_PAGE = re.compile(r'^/publication-agreement/?$')
 
     def __init__(self, get_response):
         self.get_response = get_response
@@ -64,5 +66,7 @@ class CrossOriginIsolationMiddleware:
         response = self.get_response(request)
         if self.LANDING_PAGE.match(request.path):
             response.setdefault('Cross-Origin-Opener-Policy', 'same-origin')
+            response.setdefault('Cross-Origin-Embedder-Policy', 'credentialless')
+        elif self.EMBEDDED_PAGE.match(request.path):
             response.setdefault('Cross-Origin-Embedder-Policy', 'credentialless')
         return response
