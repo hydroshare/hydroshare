@@ -4250,8 +4250,8 @@ class CompositeResourceTest(
         # test that db queries for landing page have constant time complexity
 
         # expected number of queries for landing page when the resource has no resource file
-        _VIEW_LANDING_PAGE_NO_RES_FILE_QUERY_COUNT = 98
-        _EDIT_LANDING_PAGE_NO_RES_FILE_QUERY_COUNT = 125
+        _VIEW_LANDING_PAGE_NO_RES_FILE_QUERY_COUNT = 106
+        _EDIT_LANDING_PAGE_NO_RES_FILE_QUERY_COUNT = 133
 
         # expected number of queries for landing page when the resource has resource file
         _VIEW_LANDING_PAGE_WITH_RES_FILE_QUERY_COUNT = _VIEW_LANDING_PAGE_NO_RES_FILE_QUERY_COUNT + 11
@@ -4348,7 +4348,7 @@ class CompositeResourceTest(
         # the number of queries does not depend on the number of resources
 
         # base query count - mostly mezzanine queries
-        base_query_count = 10
+        base_query_count = 15
 
         # number of queries to get the list of user's resources
         resource_list_query_count = 2

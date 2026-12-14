@@ -594,6 +594,23 @@ TEMPLATES = [
 # VARY on cookie is not adequate for our use case
 # https://docs.djangoproject.com/en/4.2/topics/http/decorators/#django.views.decorators.vary.vary_on_cookie
 # alternatively, we could choose to implement cache at the view level -- this would likely be the best approach
+
+
+def robots_index_enabled(value):
+    if value is None:
+        return False
+    return value.lower() in {"1", "true", "yes", "on"}
+
+
+ROBOTS_INDEX_HTML = robots_index_enabled(os.environ.get("ROBOTS_INDEX_HTML"))
+ROBOTS_USE_SITEMAP = ROBOTS_INDEX_HTML
+
+# API and admin paths excluded from robots noindex header
+# Can be overridden via ROBOTS_EXCLUDED_PATHS env var (comma-separated)
+ROBOTS_EXCLUDED_PATHS = tuple(
+    os.environ.get("ROBOTS_EXCLUDED_PATHS", "/hsapi/,/hsapi2/,/django_s3/").split(",")
+)
+
 MIDDLEWARE = (
     # "mezzanine.core.middleware.UpdateCacheMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -615,6 +632,7 @@ MIDDLEWARE = (
     # "mezzanine.core.middleware.FetchFromCacheMiddleware",
     "hs_core.robots.RobotFilter",
     "hs_tracking.middleware.Tracking",
+    "hs_core.middleware.RobotsIndexMiddleware",
     "hs_core.middleware.HSClientMiddleware",
 )
 
@@ -841,6 +859,9 @@ TRACKING_PROFILE_FIELDS = [
     "country",
 ]
 TRACKING_USER_FIELDS = ["username", "email", "first_name", "last_name"]
+# When True, visits and downloads from requests classified as non-human (bots, or no
+# User-Agent) are not recorded. Defaults to False so all activity is recorded.
+TRACKING_FILTER_NON_HUMAN = os.environ.get("TRACKING_FILTER_NON_HUMAN", "false").lower() in ("1", "true", "yes")
 
 
 # Content Security Policy
