@@ -7,7 +7,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.routes.external import router as external_router, s3_proxy
-from api.lib.event_service import close_event_service_clients
+from api.lib.event_service import (
+    EVENT_SERVICE_POOL_MAX_CONNECTIONS,
+    MutationEventLimiter,
+    close_event_service_clients,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -34,6 +38,11 @@ app.add_middleware(
 )
 
 app.include_router(external_router)
+
+
+@app.on_event("startup")
+async def startup_event() -> None:
+    app.state.mutation_event_limiter = MutationEventLimiter(EVENT_SERVICE_POOL_MAX_CONNECTIONS)
 
 
 @app.on_event("shutdown")

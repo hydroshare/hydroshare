@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import hashlib
@@ -232,6 +233,7 @@ async def proxy_s3_request(request: Request, full_path: str, background_tasks: B
             action=action, bucket=authz_bucket, object_path=authz_prefix,
             username=username, user_id=user_id, file_size=file_size,
             zone=s3_proxy.zone_for_bucket(authz_bucket),
+            limiter=request.app.state.mutation_event_limiter,
         )
     content_path = (authz_prefix or "").split("/data/contents/", 1)
     if (
@@ -248,11 +250,26 @@ async def proxy_s3_request(request: Request, full_path: str, background_tasks: B
         )
     if action in ["s3:DeleteObject", "s3:DeleteObjects"] and response.status_code in [200, 204]:
         event_paths = authz_prefixes if authz_prefixes else [authz_prefix]
-        for event_path in event_paths:
+        limiter = request.app.state.mutation_event_limiter
+
+        async def post_delete(event_path):
             await post_s3_event(
                 action=action, bucket=authz_bucket, object_path=event_path,
                 username=username, user_id=user_id,
                 zone=s3_proxy.zone_for_bucket(authz_bucket),
+                limiter=limiter,
             )
+
+        if action == "s3:DeleteObjects":
+            request_slots = asyncio.Semaphore(2)
+
+            async def post_bulk_delete(event_path):
+                async with request_slots:
+                    async with limiter.bulk:
+                        await post_delete(event_path)
+
+            await asyncio.gather(*(post_bulk_delete(event_path) for event_path in event_paths))
+        else:
+            await post_delete(event_paths[0])
         logger.info(f"Successfully proxied {action} for user {username} on {authz_bucket}/{authz_prefix}")
     return response

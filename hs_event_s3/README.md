@@ -82,6 +82,18 @@ progress during network waits; it does not move these notifications into
 background tasks. An HTTP `204` acknowledges queueing, not completion of the
 worker's metadata updates.
 
+For a multi-object delete, notification attempts run concurrently but are
+still awaited before the response. Each request can have two attempts in
+progress; across the proxy process, at most eight bulk-delete attempts can
+run at once. All write and delete attempts also share a limit matching the
+event HTTP client's connection pool (10 by default). This leaves up to two
+pool slots for other mutations when bulk deletes are busy, but does not
+guarantee they never wait. With a smaller pool, the bulk limit is reduced;
+with a one-connection pool, no separate slot can be reserved. Waiting for
+a slot has no additional timeout. The existing HTTP timeout still applies
+once an attempt starts, and clients may time out while waiting for the
+overall response.
+
 This is not guaranteed delivery: notification failures are logged without
 changing a successful storage response. Moving these notifications after the
 response would add exposure to Cloud Run CPU throttling or instance shutdown.
@@ -92,7 +104,7 @@ statistics.
 
 ## Proxy HTTP tests
 
-The proxy download tests use Python's built-in `unittest`. From the repository
+The proxy notification tests use Python's built-in `unittest`. From the repository
 root, build the proxy image, then run:
 
 ```sh
@@ -101,9 +113,9 @@ docker run --rm \
   -v "$PWD/hs_s3_proxy/api:/app/api:ro" \
   -v "$PWD/hs_s3_proxy/tests:/tests:ro" \
   --entrypoint python hydroshare/hs-s3-proxy:latest \
-  -m unittest discover -s /tests -p test_download_tracking_unittest.py -v
+  -m unittest discover -s /tests -p '*_unittest.py' -v
 ```
 
 The mounts supply the current source and tests without modifying the running
-proxy. These tests simulate the auth, storage, and HTTP notification boundaries;
-they do not verify worker processing or database persistence.
+proxy. These tests simulate auth and storage and exercise the notification HTTP
+boundary; they do not verify worker processing or database persistence.

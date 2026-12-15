@@ -9,6 +9,7 @@ from fastapi import Response
 from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 
+from api.lib.event_service import MutationEventLimiter
 from api.main import app
 
 
@@ -22,6 +23,9 @@ AUTHORIZATION = (
 
 class DownloadTrackingTests(unittest.TestCase):
     def setUp(self):
+        limiter = patch.object(app.state, "mutation_event_limiter", MutationEventLimiter(10), create=True)
+        limiter.start()
+        self.addCleanup(limiter.stop)
         self.client = TestClient(app, headers={"Authorization": AUTHORIZATION})
         self.addCleanup(self.client.close)
 

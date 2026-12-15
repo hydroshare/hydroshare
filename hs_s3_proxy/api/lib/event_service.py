@@ -26,6 +26,14 @@ EVENT_SERVICE_CLIENT = httpx.AsyncClient(
 DOWNLOAD_EVENT_CLIENT = httpx.AsyncClient(limits=EVENT_SERVICE_LIMITS)
 
 
+class MutationEventLimiter:
+    def __init__(self, max_connections: int):
+        if max_connections < 1:
+            raise ValueError("EVENT_SERVICE_POOL_MAX_CONNECTIONS must be at least 1")
+        self.mutations = asyncio.Semaphore(max_connections)
+        self.bulk = asyncio.Semaphore(min(8, max(1, max_connections - 2)))
+
+
 async def close_event_service_clients() -> None:
     await EVENT_SERVICE_CLIENT.aclose()
     await DOWNLOAD_EVENT_CLIENT.aclose()
@@ -81,6 +89,8 @@ async def post_s3_event(
     user_id: int,
     file_size: int = 0,
     zone: str = "",
+    *,
+    limiter: MutationEventLimiter,
 ) -> bool:
     """Notify hs-s3-auth of a completed S3 operation.
 
@@ -106,7 +116,8 @@ async def post_s3_event(
         )
 
     try:
-        response = await EVENT_SERVICE_CLIENT.post(url, json=payload)
+        async with limiter.mutations:
+            response = await EVENT_SERVICE_CLIENT.post(url, json=payload)
         if response.status_code not in (200, 204):
             logger.error(
                 f"Event service returned {response.status_code} for {action} "
