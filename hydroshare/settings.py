@@ -757,6 +757,8 @@ PASSWORD_RESET_TIMEOUT = 60 * 60 * 24 * 7
 # customized temporary file path for large files retrieved from S3 user zone for metadata
 # extraction
 TEMP_FILE_DIR = "/tmp"
+TIMESERIES_CACHE_DIR = "/shared_tmp/timeseries_cache"
+TIMESERIES_CACHE_MAX_BYTES = 10 * 1024 ** 3
 
 ####################
 # OAUTH TOKEN SETTINGS #

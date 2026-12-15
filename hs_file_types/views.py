@@ -3,6 +3,7 @@ import json
 import os
 
 import jsonschema
+import numpy as np
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.contrib.contenttypes.models import ContentType
@@ -13,7 +14,7 @@ from django.template import Context, Template
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status
 from rest_framework.decorators import api_view
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.exceptions import ValidationError as RF_ValidationError
 from rest_framework.response import Response
 
@@ -26,6 +27,9 @@ from hs_core.views.utils import ACTION_TO_AUTHORIZE, authorize, get_coverage_dat
 from . import serializers
 from .forms import ModelInstanceMetadataValidationForm, ModelProgramMetadataValidationForm
 from .utils import set_logical_file_type
+from . import timeseries_cache
+from .models.timeseries import TimeSeriesLogicalFile
+from .tasks import ensure_build, key_for
 
 
 class BadRequestException(Exception):
@@ -1612,3 +1616,65 @@ def _validate_model_aggregation_meta_api_request(request, resource_id, aggregati
         raise BadRequestException(err_msg)
 
     return resource, aggr
+
+
+def _timeseries_aggregation(request, resource_id):
+    """Authorize view access and resolve the agg_path query parameter to the aggregation's SQLite file."""
+    resource, _, _ = authorize(request, resource_id, needed_permission=ACTION_TO_AUTHORIZE.VIEW_RESOURCE)
+    agg_path = request.GET.get('agg_path', '')
+    # A time series aggregation is a single file, so resolve it from the database without touching storage.
+    folder, base = os.path.split(agg_path)
+    try:
+        aggregation = ResourceFile.get(resource, file=base, folder=folder).logical_file
+    except ObjectDoesNotExist:
+        aggregation = None
+    if not isinstance(aggregation, TimeSeriesLogicalFile):
+        raise NotFound(f'No time series aggregation at {agg_path}')
+    sqlite_file = aggregation.get_main_file
+    if sqlite_file is None:
+        raise NotFound(f'No SQLite file in the aggregation at {agg_path}')
+    return resource, sqlite_file
+
+
+@api_view(['GET'])
+def timeseries_series(request, resource_id):
+    """Series extents once the cached copy is ready (200), else build progress (202)."""
+    resource, sqlite_file = _timeseries_aggregation(request, resource_id)
+    key, build = ensure_build(resource, sqlite_file, retry=request.GET.get('retry') == '1')
+    if build is not None:
+        fields = ('stage', 'bytes_done', 'bytes_total', 'value_count', 'started_at', 'error')
+        return JsonResponse({f: build.get(f) for f in fields}, status=status.HTTP_202_ACCEPTED)
+    series = timeseries_cache.read_series(key)
+    if series is None:
+        return JsonResponse({'stage': 'queued'}, status=status.HTTP_202_ACCEPTED)
+    return JsonResponse({'series': series})
+
+
+def _optional_ms(request, name):
+    value = request.GET.get(name)
+    if value in (None, ''):
+        return None
+    try:
+        return int(float(value))
+    except ValueError:
+        raise RF_ValidationError(f'{name} must be epoch milliseconds')
+
+
+@api_view(['GET'])
+def timeseries_values(request, resource_id):
+    """One series' values in [begin, end] as little-endian float64 timestamps (UTC ms) then values."""
+    resource, sqlite_file = _timeseries_aggregation(request, resource_id)
+    series_id = request.GET.get('series_id', '')
+    begin, end = _optional_ms(request, 'begin'), _optional_ms(request, 'end')
+    key = key_for(resource, sqlite_file)
+    if not timeseries_cache.is_ready(key):
+        return JsonResponse({'error': 'The data file is not ready yet'}, status=status.HTTP_409_CONFLICT)
+    try:
+        times, values = timeseries_cache.query_values(key, series_id, begin, end)
+    except timeseries_cache.SeriesNotFound:
+        raise NotFound(f'No series {series_id}')
+    body = np.concatenate([times, values]).astype('<f8').tobytes()
+    response = HttpResponse(body, content_type='application/octet-stream')
+    response['X-Point-Count'] = str(len(times))
+    response['Access-Control-Expose-Headers'] = 'X-Point-Count'
+    return response
