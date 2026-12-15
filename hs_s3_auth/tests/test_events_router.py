@@ -20,7 +20,7 @@ def mock_celery():
 
 def base_event(**overrides):
     data = {
-        "action": "write",
+        "action": "s3:PutObject",
         "bucket": "hydroshare",
         "object_path": "data/contents/somefile.csv",
         "username": "user1",
@@ -98,6 +98,43 @@ class TestReceiveS3Event:
 
         for call in mock_celery.send_task.call_args_list:
             assert call.args[0] != "hs_event_s3.tasks.sync_discovery_collection"
+
+    def test_get_object_dispatches_only_download_tracking(self, mock_celery):
+        event = base_event(
+            action="s3:GetObject",
+            object_path="a" * 32 + "/data/contents/somefile.csv",
+        )
+        response = client.post("/event/", json=event)
+
+        assert response.status_code == 204
+        mock_celery.send_task.assert_called_once_with(
+            "hs_event_s3.tasks.record_s3_download",
+            kwargs={
+                field: event[field]
+                for field in ("action", "bucket", "object_path", "username", "user_id")
+            },
+            queue="s3_events",
+            ignore_result=True,
+            retry=False,
+        )
+
+    @pytest.mark.parametrize(
+        "object_path,secondary_task",
+        [
+            ("data/contents/report.pdf", "hs_extract.tasks.extract_metadata"),
+            ("abc123/.hsjsonld/dataset_metadata.json", "hs_event_s3.tasks.sync_discovery_collection"),
+        ],
+    )
+    def test_other_actions_keep_existing_routing(self, mock_celery, object_path, secondary_task):
+        response = client.post(
+            "/event/", json=base_event(action="s3:OtherAction", object_path=object_path)
+        )
+
+        assert response.status_code == 204
+        assert [call.args[0] for call in mock_celery.send_task.call_args_list] == [
+            "hs_event_s3.tasks.process_s3_event",
+            secondary_task,
+        ]
 
     def test_user_id_is_optional(self, mock_celery):
         event = base_event()
