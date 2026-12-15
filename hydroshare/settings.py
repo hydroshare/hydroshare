@@ -634,6 +634,7 @@ MIDDLEWARE = (
     "hs_tracking.middleware.Tracking",
     "hs_core.middleware.RobotsIndexMiddleware",
     "hs_core.middleware.HSClientMiddleware",
+    "hs_core.middleware.CrossOriginIsolationMiddleware",
 )
 
 HSCLIENT_MIN_VERSION = "1.1.6"
@@ -757,6 +758,8 @@ PASSWORD_RESET_TIMEOUT = 60 * 60 * 24 * 7
 # customized temporary file path for large files retrieved from S3 user zone for metadata
 # extraction
 TEMP_FILE_DIR = "/tmp"
+TIMESERIES_CACHE_DIR = "/shared_tmp/timeseries_cache"
+TIMESERIES_CACHE_MAX_BYTES = 10 * 1024 ** 3
 
 ####################
 # OAUTH TOKEN SETTINGS #

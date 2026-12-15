@@ -225,6 +225,7 @@ function updateSelectionMenuContext() {
         "unzipToFolder",
         "updateRefUrl",
         "uploadFiles",
+        "viewTimeseries",
         "zip"
     ];
     var uiActionStates = {};
@@ -608,6 +609,11 @@ function updateSelectionMenuContext() {
             uiActionStates.delete.disabled = true;
         }
     }
+
+    const isTimeseries = selected.length === 1 &&
+        selected.children(".fb-logical-file-type").attr("data-logical-file-type") === "TimeSeriesLogicalFile";
+    uiActionStates.viewTimeseries.disabled = !isTimeseries;
+    uiActionStates.viewTimeseries.fileMenu.hidden = !isTimeseries;
 
     // Toggle properties based on states
     $.each(uiActionStates, function (uiAction, element) {
@@ -2568,6 +2574,15 @@ $(document).ready(function () {
         withLicenseAgreement(function () {
             HSFilePreview.open(file);
         }, "Preview");
+    });
+
+    $("[data-fb-action='viewTimeseries']").click(function () {
+        const selected = $("#fb-files-container li.ui-selected");
+        const url = selected.attr("data-url") || "";
+        const aggPath = decodeURIComponent(url.slice(url.indexOf("/data/contents/") + "/data/contents/".length));
+        withLicenseAgreement(function () {
+            window.openTimeseriesViewer(SHORT_ID, aggPath, selected.children(".fb-file-name").text());
+        }, "View time series");
     });
 
     // Download method
