@@ -3,6 +3,7 @@
 from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase, override_settings
+from django.core.exceptions import ImproperlyConfigured
 from google.api_core.exceptions import ServiceUnavailable
 
 from django_s3.recaptcha import verify_recaptcha_token
@@ -36,6 +37,25 @@ class RecaptchaVerifyTokenTests(SimpleTestCase):
         assessment.token_properties.action = "download"
         assessment.risk_analysis.score = 0.1
         self.assertFalse(verify_recaptcha_token("token").valid)
+
+    @override_settings(RECAPTCHA_ENTERPRISE_MIN_SCORE=0.7)
+    @patch("google.cloud.recaptchaenterprise_v1.RecaptchaEnterpriseServiceClient")
+    def test_configured_score_threshold_includes_boundary(self, client):
+        assessment = Mock()
+        assessment.token_properties.valid = True
+        assessment.token_properties.action = "download"
+        client.return_value.create_assessment.return_value = assessment
+        for score, expected in ((0.69, False), (0.7, True), (0.71, True)):
+            with self.subTest(score=score):
+                assessment.risk_analysis.score = score
+                self.assertEqual(verify_recaptcha_token("token").valid, expected)
+
+    def test_invalid_score_threshold_is_reported(self):
+        for threshold in (-0.1, 1.1, float("nan"), "0.5", True):
+            with self.subTest(threshold=threshold), \
+                    override_settings(RECAPTCHA_ENTERPRISE_MIN_SCORE=threshold):
+                with self.assertRaises(ImproperlyConfigured):
+                    verify_recaptcha_token("token")
 
     @patch("google.cloud.recaptchaenterprise_v1.RecaptchaEnterpriseServiceClient")
     def test_invalid_expired_or_reused_token_is_rejected(self, client):

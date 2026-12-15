@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from google.api_core.exceptions import GoogleAPICallError
 from google.auth.exceptions import GoogleAuthError
 
@@ -37,6 +38,10 @@ def verify_recaptcha_token(token: str) -> RecaptchaVerifyResult:
     if not token or not isinstance(token, str) or len(token) > 10000:
         return RecaptchaVerifyResult(False, "Invalid token format")
 
+    min_score = settings.RECAPTCHA_ENTERPRISE_MIN_SCORE
+    if isinstance(min_score, bool) or not isinstance(min_score, (int, float)) or not 0 <= min_score <= 1:
+        raise ImproperlyConfigured("RECAPTCHA_ENTERPRISE_MIN_SCORE must be a number between 0 and 1.")
+
     try:
         from google.cloud import recaptchaenterprise_v1
 
@@ -53,17 +58,15 @@ def verify_recaptcha_token(token: str) -> RecaptchaVerifyResult:
         # Checks for a valid token and assessment.
         if not response.token_properties.valid:
             reason = f"Token invalid: {response.token_properties.invalid_reason.name}"
-            logger.info(f"reCAPTCHA token verification failed: {reason}")
+            logger.debug(f"reCAPTCHA token verification failed: {reason}")
             return RecaptchaVerifyResult(False, reason)
 
         if response.token_properties.action != "download":
             logger.warning(f"Token action mismatch: expected 'download', got '{response.token_properties.action}'")
             return RecaptchaVerifyResult(False, "Action mismatch")
 
-        # Risk analysis: a score < 0.3 is considered a likely bot; we reject those.
-        # Checkpoint challenges (which we're using) typically score 0.7+ on human completion.
-        if response.risk_analysis.score < 0.5:
-            logger.info(f"reCAPTCHA score too low: {response.risk_analysis.score}")
+        if response.risk_analysis.score < min_score:
+            logger.debug(f"reCAPTCHA score too low: {response.risk_analysis.score}")
             return RecaptchaVerifyResult(False, f"Score too low: {response.risk_analysis.score:.2f}")
 
         logger.debug(f"reCAPTCHA token verified: score={response.risk_analysis.score:.2f}")

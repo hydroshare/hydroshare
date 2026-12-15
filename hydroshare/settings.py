@@ -314,6 +314,7 @@ ANONYMOUS_DOWNLOAD_MAX_ESTIMATED_SIZE = 500 * 1024 * 1024 * 1024  # Bytes (500 G
 
 # reCAPTCHA Enterprise settings for download verification after budget exhaustion.
 # Separate from legacy RECAPTCHA_* settings used in signup form.
+RECAPTCHA_ENTERPRISE_MIN_SCORE = 0.5
 RECAPTCHA_ENTERPRISE_SITE_KEY = None  # Public site key for browser challenges.
 RECAPTCHA_ENTERPRISE_PROJECT_ID = None  # GCP project ID.
 
