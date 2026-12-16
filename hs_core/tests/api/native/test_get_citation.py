@@ -6,9 +6,10 @@ from django.contrib.auth.models import Group, User
 from hs_core.models import BaseResource, Creator
 from hs_core import hydroshare
 from hs_core.testing import MockS3TestCaseMixin
+from unittest_parametrize import ParametrizedTestCase, parametrize, param
 
 
-class TestGetCitation(MockS3TestCaseMixin, TestCase):
+class TestGetCitation(MockS3TestCaseMixin, ParametrizedTestCase, TestCase):
     def setUp(self):
         super(TestGetCitation, self).setUp()
         self.group, _ = Group.objects.get_or_create(name='Hydroshare Author')
@@ -151,19 +152,19 @@ class TestGetCitation(MockS3TestCaseMixin, TestCase):
         parsed_name = self.res.parse_citation_name(name.strip(), is_non_hs_user=True)
         self.assertEqual(parsed_name, 'Smith, J. M., ')
 
-    def test_parse_citation_name_with_suffix(self):
-        for name in ("John Smith Jr", "John Smith Jr.", "John Smith, Jr.", "John Smith jr"):
-            parsed_name = self.res.parse_citation_name(name, is_non_hs_user=True)
-            self.assertEqual(parsed_name, 'Smith Jr., J., ', msg=name)
-
-        parsed_name = self.res.parse_citation_name("John Morley Smith III", is_non_hs_user=True)
-        self.assertEqual(parsed_name, 'Smith III, J. M., ')
-
-        parsed_name = self.res.parse_citation_name("John Smith Sr", is_non_hs_user=True)
-        self.assertEqual(parsed_name, 'Smith Sr., J., ')
-
-        parsed_name = self.res.parse_citation_name("Victor V", is_non_hs_user=True)
-        self.assertEqual(parsed_name, 'V, V., ')
-
-        parsed_name = self.res.parse_citation_name("Jr", is_non_hs_user=True)
-        self.assertEqual(parsed_name, 'Jr, ')
+    @parametrize(
+        "name, correct_citation",
+        [
+            param("John Smith Jr", "Smith, J., Jr., ", id="jr_no_period"),
+            param("John Smith Jr.", "Smith, J., Jr., ", id="jr_period"),
+            param("John Smith, Jr.", "Smith, J., Jr., ", id="jr_after_comma"),
+            param("John Smith jr", "Smith, J., Jr., ", id="jr_lowercase"),
+            param("John Morley Smith III", "Smith, J. M., III, ", id="roman_numeral"),
+            param("John Smith Sr", "Smith, J., Sr., ", id="sr"),
+            param("Victor V", "V, V., ", id="short_last_name_not_suffix"),
+            param("Jr", "Jr, ", id="single_word_not_suffix"),
+        ],
+    )
+    def test_parse_citation_name_with_suffix(self, name, correct_citation):
+        parsed_name = self.res.parse_citation_name(name, is_non_hs_user=True)
+        self.assertEqual(parsed_name, correct_citation, msg=name)

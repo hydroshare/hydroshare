@@ -3216,15 +3216,15 @@ class AbstractResource(ResourcePermissionsMixin, ResourceS3Mixin):
                 last_names = name_parts[-1]
                 first_names = name_parts[:-1]
 
-        if suffix:
-            last_names = "{} {}".format(last_names, suffix)
-
         if first_names:
             initials_list = [i[0] + "." for i in first_names if i]
             initials = " ".join(initials_list)
             author_name = "{last_name}, {initials}".format(last_name=last_names, initials=initials)
         else:
             author_name = "{last_name}".format(last_name=last_names)
+
+        if suffix:
+            author_name = "{author_name}, {suffix}".format(author_name=author_name, suffix=suffix)
 
         return author_name + ", "
 
