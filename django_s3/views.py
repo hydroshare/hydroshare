@@ -21,6 +21,7 @@ from django.contrib.sessions.models import Session
 from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.core.exceptions import ObjectDoesNotExist
+from django.db.models import Q, Sum
 from django.http import (HttpResponse, HttpResponseRedirect,
                          JsonResponse, HttpResponseForbidden, HttpResponseNotFound)
 from django.views.decorators.csrf import csrf_exempt
@@ -44,6 +45,50 @@ from hs_core.views.utils import ACTION_TO_AUTHORIZE, authorize, is_ajax
 from hs_file_types.enums import AggregationMetaFilePath
 
 logger = logging.getLogger(__name__)
+
+
+def _zip_input_size(resource, input_path, aggregation_name, is_single_file):
+    """Estimate the resource-file bytes selected by the zip task's S3 prefixes."""
+    aggregation = None
+    if aggregation_name:
+        aggregation = resource.get_aggregation_by_aggregation_name(aggregation_name)
+    elif is_single_file:
+        short_path = input_path.split('/data/contents/', 1)[-1]
+        try:
+            aggregation = resource.get_aggregation_by_name(short_path)
+        except ObjectDoesNotExist:
+            pass
+
+    prefixes = Q(resource_file__startswith=input_path)
+    if aggregation:
+        for path in aggregation.files.values_list("resource_file", flat=True):
+            prefixes |= Q(resource_file__startswith=path)
+
+    files = resource.files.filter(prefixes)
+    for resource_file in files.filter(_size__lt=0):
+        resource_file.calculate_size()
+    return files.aggregate(total=Sum("_size"))["total"] or 0
+
+
+def _charge_build_byte_budget(input_size, overhead_factor):
+    """Charge the estimated build size, returning a response only on failure."""
+    estimated_output_size = int(min(
+        (input_size or 0) * overhead_factor, settings.ANONYMOUS_DOWNLOAD_MAX_ESTIMATED_SIZE
+    ))
+    try:
+        budget = charge_budget("bytes", estimated_output_size)
+    except RedisError:
+        return unavailable_response()
+    if budget.result:
+        response = budget.rejection()
+        budget.add_headers(response)
+        return response
+    return None
+
+
+def _record_bag_download(resource):
+    resource.bag_last_downloaded = datetime.datetime.now(tz.UTC)
+    resource.save(update_fields=["bag_last_downloaded"])
 
 
 def download(request, path, use_async=True,
@@ -203,6 +248,11 @@ def _download(request, path, use_async, budget, *args, **kwargs):
 
     if is_zip_request:
         download_path = '/django_s3/rest_download/' + output_path
+        if budget is not None:
+            input_size = _zip_input_size(res, s3_path, aggregation_name, is_sf_request)
+            response = _charge_build_byte_budget(input_size, settings.ANONYMOUS_DOWNLOAD_ZIP_OVERHEAD_FACTOR)
+            if response is not None:
+                return response
         if use_async:
             user_id = get_task_user_id(request)
             task = create_temp_zip.apply_async((res_id, s3_path, s3_output_path,
@@ -231,9 +281,6 @@ def _download(request, path, use_async, budget, *args, **kwargs):
             # to be streamed below
 
     elif is_bag_download:
-        now = datetime.datetime.now(tz.UTC)
-        res.bag_last_downloaded = now
-        res.save()
         # Shorten request if it contains extra junk at the end
         bag_file_name = res_id + '.zip'
         output_path = os.path.join('bags', bag_file_name)
@@ -259,9 +306,17 @@ def _download(request, path, use_async, budget, *args, **kwargs):
                 task_id = get_resource_bag_task(res_id)
                 user_id = get_task_user_id(request)
                 if not task_id:
+                    # Charge byte budget for new async bag builds (anonymous users only)
+                    # Only charge if creating a new bag, not for existing builds in progress
+                    if budget is not None:
+                        response = _charge_build_byte_budget(res.size, settings.ANONYMOUS_DOWNLOAD_BAG_OVERHEAD_FACTOR)
+                        if response is not None:
+                            return response
+
                     # create the bag
                     task = create_bag_by_s3.apply_async((res_id, ))
                     task_id = task.task_id
+                    _record_bag_download(res)
                     if api_request:
                         return JsonResponse({
                             'bag_status': 'Not ready',
@@ -275,7 +330,8 @@ def _download(request, path, use_async, budget, *args, **kwargs):
                                                                     username=user_id)
                         return JsonResponse(task_dict)
                 else:
-                    # bag creation has already started
+                    # bag creation has already started - do NOT charge again
+                    _record_bag_download(res)
                     if api_request:
                         return JsonResponse({
                             'bag_status': 'Not ready',
@@ -286,6 +342,12 @@ def _download(request, path, use_async, budget, *args, **kwargs):
                                                                     username=user_id)
                         return JsonResponse(task_dict)
             else:
+                # Charge byte budget for sync bag builds (anonymous users only)
+                if budget is not None:
+                    response = _charge_build_byte_budget(res.size, settings.ANONYMOUS_DOWNLOAD_BAG_OVERHEAD_FACTOR)
+                    if response is not None:
+                        return response
+
                 ret_status = create_bag_by_s3(res_id)
                 if not ret_status:
                     content_msg = "Bag cannot be created successfully. Check log for details."
@@ -299,6 +361,7 @@ def _download(request, path, use_async, budget, *args, **kwargs):
                 'status': "completed",
                 'payload': res.bag_url
             }
+            _record_bag_download(res)
             return JsonResponse(task_dict)
     else:  # regular file download
         # if fetching main metadata files, then these need to be refreshed.
@@ -352,6 +415,8 @@ def _download(request, path, use_async, budget, *args, **kwargs):
     filename = output_path.split('/')[-1]
     res.update_download_count()
     signed_url = istorage.signed_url(s3_output_path, ResponseContentDisposition=f'attachment; filename="{filename}"')
+    if is_bag_download:
+        _record_bag_download(res)
     return HttpResponseRedirect(signed_url)
 
 
