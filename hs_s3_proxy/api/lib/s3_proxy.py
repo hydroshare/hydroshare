@@ -51,6 +51,64 @@ def _s3_error_xml(code: str, message: str) -> bytes:
     ).encode("utf-8")
 
 
+def _header_value(headers: dict, name: str) -> Optional[str]:
+    name = name.lower()
+    for key, value in headers.items():
+        if str(key).lower() == name:
+            return str(value)
+    return None
+
+
+def _unwrap_aws_chunked(body: bytes) -> tuple[Optional[bytes], Optional[str]]:
+    """Decode an AWS streaming checksum body and return it with any error."""
+    if not body:
+        return b"", None
+
+    decoded = bytearray()
+    position = 0
+
+    while position < len(body):
+        crlf = body.find(b"\r\n", position)
+        lf = body.find(b"\n", position)
+        if crlf >= 0 and (lf < 0 or crlf <= lf):
+            line_end = crlf
+            newline_length = 2
+        elif lf >= 0:
+            line_end = lf
+            newline_length = 1
+        else:
+            return None, "Malformed aws-chunked body: missing chunk-size line ending"
+
+        chunk_line = body[position:line_end].strip()
+        position = line_end + newline_length
+        if not chunk_line:
+            return None, "Malformed aws-chunked body: empty chunk-size line"
+
+        chunk_size_text = chunk_line.split(b";", 1)[0].strip()
+        try:
+            chunk_size = int(chunk_size_text, 16)
+        except ValueError:
+            return None, "Malformed aws-chunked body: invalid chunk size"
+
+        if chunk_size == 0:
+            return bytes(decoded), None
+
+        if chunk_size < 0 or position + chunk_size > len(body):
+            return None, "Malformed aws-chunked body: truncated chunk"
+
+        decoded.extend(body[position:position + chunk_size])
+        position += chunk_size
+
+        if body.startswith(b"\r\n", position):
+            position += 2
+        elif body.startswith(b"\n", position):
+            position += 1
+        else:
+            return None, "Malformed aws-chunked body: missing chunk data terminator"
+
+    return None, "Malformed aws-chunked body: missing terminal zero chunk"
+
+
 @dataclass
 class _ZoneBackend:
     """Per-bucket backend configuration resolved from S3_ZONE_CONFIG."""
@@ -221,8 +279,71 @@ class S3ProxyClient:
             # it as a space, so keys with spaces fail with SignatureDoesNotMatch.
             url = f"{url}?{urlencode(backend_params, quote_via=quote)}"
 
-        outbound_headers = self._filter_headers(headers)
         outbound_body = body or b""
+        outbound_headers = dict(headers)
+
+        content_encoding = _header_value(outbound_headers, "content-encoding") or ""
+        encoding_parts = [part.strip() for part in content_encoding.split(",")]
+        is_aws_chunked = (
+            "aws-chunked" in [part.lower() for part in encoding_parts]
+            or _header_value(outbound_headers, "x-amz-decoded-content-length") is not None
+            or _header_value(outbound_headers, "x-amz-trailer") is not None
+        )
+
+        if is_aws_chunked:
+            outbound_body, unwrap_error = _unwrap_aws_chunked(outbound_body)
+            if unwrap_error:
+                logger.warning("Rejected malformed aws-chunked upload: %s", unwrap_error)
+                return Response(
+                    content=_s3_error_xml("InvalidRequest", unwrap_error),
+                    status_code=400,
+                    media_type="application/xml",
+                )
+
+            declared_length = _header_value(outbound_headers, "x-amz-decoded-content-length")
+            if declared_length is not None:
+                try:
+                    expected_length = int(declared_length)
+                except (TypeError, ValueError):
+                    return Response(
+                        content=_s3_error_xml(
+                            "InvalidRequest",
+                            "x-amz-decoded-content-length must be a non-negative integer",
+                        ),
+                        status_code=400,
+                        media_type="application/xml",
+                    )
+                if expected_length < 0 or len(outbound_body) != expected_length:
+                    return Response(
+                        content=_s3_error_xml(
+                            "InvalidRequest",
+                            "Decoded content length does not match x-amz-decoded-content-length",
+                        ),
+                        status_code=400,
+                        media_type="application/xml",
+                    )
+
+            for key in list(outbound_headers):
+                header_name = str(key).lower()
+                if header_name in {
+                    "x-amz-decoded-content-length",
+                    "x-amz-trailer",
+                }:
+                    del outbound_headers[key]
+
+            for key in list(outbound_headers):
+                if str(key).lower() == "content-encoding":
+                    remaining_encodings = [
+                        part.strip()
+                        for part in content_encoding.split(",")
+                        if part.strip().lower() != "aws-chunked"
+                    ]
+                    if remaining_encodings:
+                        outbound_headers[key] = ", ".join(remaining_encodings)
+                    else:
+                        del outbound_headers[key]
+
+        outbound_headers = self._filter_headers(outbound_headers)
 
         if zone_backend.signer:
             aws_req = AWSRequest(method=method, url=url, data=outbound_body, headers=outbound_headers)

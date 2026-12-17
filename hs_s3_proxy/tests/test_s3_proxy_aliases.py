@@ -104,6 +104,162 @@ async def test_proxy_does_not_sign_accept_encoding(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_proxy_unwraps_aws_chunked_upload(monkeypatch):
+    monkeypatch.setenv(
+        "S3_ZONE_CONFIG",
+        json.dumps({
+            "hydroshare": {
+                "bucket_name": "resource",
+                "aws_s3_endpoint_url": "http://minio:9000",
+                "aws_access_key_id": "test-key",
+                "aws_secret_access_key": "test-secret",
+            }
+        }),
+    )
+    proxy = S3ProxyClient()
+    payload = b"rc-4.1.1 upload test"
+    wrapped = (
+        b"14\r\n"
+        + payload
+        + b"\r\n"
+        + b"0\r\n"
+        + b"x-amz-checksum-crc32:7CpbXQ==\r\n"
+        + b"\r\n"
+    )
+    captured = {}
+
+    async def fake_send(request, **kwargs):
+        captured["body"] = request.content
+        captured["headers"] = dict(request.headers)
+        return httpx.Response(200, request=request)
+
+    monkeypatch.setattr(proxy._client, "send", fake_send)
+
+    try:
+        response = await proxy.proxy_request(
+            method="PUT",
+            path="/resource/object.txt",
+            headers={
+                "content-encoding": "aws-chunked",
+                "x-amz-decoded-content-length": str(len(payload)),
+                "x-amz-trailer": "x-amz-checksum-crc32",
+                "content-length": str(len(wrapped)),
+                "content-type": "text/plain",
+            },
+            query_params={},
+            body=wrapped,
+        )
+        assert response.status_code == 200
+        assert captured["body"] == payload
+        assert "x-amz-decoded-content-length" not in captured["headers"]
+        assert "x-amz-trailer" not in captured["headers"]
+        assert "aws-chunked" not in captured["headers"].get("content-encoding", "")
+    finally:
+        await proxy.close()
+
+
+@pytest.mark.asyncio
+async def test_proxy_unwraps_multiple_aws_chunks(monkeypatch):
+    monkeypatch.setenv(
+        "S3_ZONE_CONFIG",
+        json.dumps({
+            "hydroshare": {
+                "bucket_name": "resource",
+                "aws_s3_endpoint_url": "http://minio:9000",
+            }
+        }),
+    )
+    proxy = S3ProxyClient()
+    payload = b"first-second"
+    wrapped = b"5\r\nfirst\r\n7\r\n-second\r\n0\r\n\r\n"
+    captured = {}
+
+    async def fake_send(request, **kwargs):
+        captured["body"] = request.content
+        return httpx.Response(200, request=request)
+
+    monkeypatch.setattr(proxy._client, "send", fake_send)
+
+    try:
+        response = await proxy.proxy_request(
+            method="PUT",
+            path="/resource/object.bin",
+            headers={
+                "content-encoding": "aws-chunked",
+                "x-amz-decoded-content-length": str(len(payload)),
+            },
+            query_params={},
+            body=wrapped,
+        )
+        assert response.status_code == 200
+        assert captured["body"] == payload
+    finally:
+        await proxy.close()
+
+
+@pytest.mark.asyncio
+async def test_proxy_rejects_aws_chunked_decoded_length_mismatch(monkeypatch):
+    monkeypatch.setenv(
+        "S3_ZONE_CONFIG",
+        json.dumps({
+            "hydroshare": {
+                "bucket_name": "resource",
+                "aws_s3_endpoint_url": "http://minio:9000",
+            }
+        }),
+    )
+    proxy = S3ProxyClient()
+    wrapped = b"4\r\nabcd\r\n0\r\n\r\n"
+
+    try:
+        response = await proxy.proxy_request(
+            method="PUT",
+            path="/resource/object.txt",
+            headers={
+                "content-encoding": "aws-chunked",
+                "x-amz-decoded-content-length": "5",
+                "x-amz-trailer": "x-amz-checksum-crc32",
+            },
+            query_params={},
+            body=wrapped,
+        )
+        assert response.status_code == 400
+        assert b"Decoded content length" in response.body
+    finally:
+        await proxy.close()
+
+
+@pytest.mark.asyncio
+async def test_proxy_rejects_malformed_aws_chunked_body(monkeypatch):
+    monkeypatch.setenv(
+        "S3_ZONE_CONFIG",
+        json.dumps({
+            "hydroshare": {
+                "bucket_name": "resource",
+                "aws_s3_endpoint_url": "http://minio:9000",
+            }
+        }),
+    )
+    proxy = S3ProxyClient()
+
+    try:
+        response = await proxy.proxy_request(
+            method="PUT",
+            path="/resource/object.txt",
+            headers={
+                "content-encoding": "aws-chunked",
+                "x-amz-decoded-content-length": "4",
+            },
+            query_params={},
+            body=b"not-a-size\r\ndata\r\n",
+        )
+        assert response.status_code == 400
+        assert b"invalid chunk size" in response.body
+    finally:
+        await proxy.close()
+
+
+@pytest.mark.asyncio
 async def test_range_response_streams_raw_bytes(monkeypatch):
     monkeypatch.setenv(
         "S3_ZONE_CONFIG",
