@@ -1,12 +1,19 @@
+import base64
+import binascii
+import hashlib
+import hmac
 import json
 import logging
 import os
+import re
+import zlib
 from dataclasses import dataclass
 from typing import Optional
-from urllib.parse import urlencode, quote
+from urllib.parse import urlencode, quote, urlsplit
 from xml.sax.saxutils import escape as xml_escape
 
 import httpx
+from awscrt.checksums import crc64nvme
 from botocore.auth import S3SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
@@ -26,6 +33,13 @@ _AWS_CHUNKED_WRAPPER_HEADERS = frozenset({
     'x-amz-decoded-content-length',
     'x-amz-trailer',
 })
+_CHECKSUM_LENGTHS = {
+    "x-amz-checksum-crc32": 4,
+    "x-amz-checksum-crc32c": 4,
+    "x-amz-checksum-crc64nvme": 8,
+    "x-amz-checksum-sha1": 20,
+    "x-amz-checksum-sha256": 32,
+}
 
 S3_PROXY_POOL_MAX_CONNECTIONS = int(os.environ.get("S3_PROXY_POOL_MAX_CONNECTIONS", "50"))
 S3_PROXY_POOL_MAX_KEEPALIVE_CONNECTIONS = int(
@@ -63,10 +77,12 @@ def _header_value(headers: dict, name: str) -> Optional[str]:
     return None
 
 
-def _unwrap_aws_chunked(body: bytes) -> tuple[Optional[bytes], Optional[str]]:
-    """Decode an AWS streaming checksum body and return it with any error."""
+def _unwrap_aws_chunked(
+    body: bytes, signed_chunks: Optional[list[dict[str, str]]] = None
+) -> tuple[Optional[bytes], dict[str, str], Optional[str]]:
+    """Decode AWS chunk framing and return the decoded body and trailers."""
     if not body:
-        return None, "Malformed aws-chunked body: missing terminal zero chunk"
+        return None, {}, "Malformed aws-chunked body: missing terminal zero chunk"
 
     decoded = bytearray()
     position = 0
@@ -81,25 +97,58 @@ def _unwrap_aws_chunked(body: bytes) -> tuple[Optional[bytes], Optional[str]]:
             line_end = lf
             newline_length = 1
         else:
-            return None, "Malformed aws-chunked body: missing chunk-size line ending"
+            return None, {}, "Malformed aws-chunked body: missing chunk-size line ending"
 
         chunk_line = body[position:line_end].strip()
         position = line_end + newline_length
         if not chunk_line:
-            return None, "Malformed aws-chunked body: empty chunk-size line"
+            return None, {}, "Malformed aws-chunked body: empty chunk-size line"
 
         chunk_size_text = chunk_line.split(b";", 1)[0].strip()
+        if signed_chunks is not None:
+            match = re.fullmatch(rb"([0-9a-fA-F]+);chunk-signature=([0-9a-f]{64})", chunk_line)
+            if not match:
+                return None, {}, "Malformed aws-chunked body: invalid chunk signature"
+        elif b"chunk-signature" in chunk_line.lower():
+            return None, {}, "Unexpected signed chunk"
         try:
             chunk_size = int(chunk_size_text, 16)
         except ValueError:
-            return None, "Malformed aws-chunked body: invalid chunk size"
+            return None, {}, "Malformed aws-chunked body: invalid chunk size"
 
         if chunk_size == 0:
-            return bytes(decoded), None
+            if signed_chunks is not None:
+                signed_chunks.append({"hash": hashlib.sha256(b"").hexdigest(),
+                                      "signature": match.group(2).decode("ascii")})
+            trailers = {}
+            while position < len(body):
+                line_end = body.find(b"\n", position)
+                if line_end < 0:
+                    return None, {}, "Malformed aws-chunked body: incomplete trailer"
+                line = body[position:line_end].rstrip(b"\r")
+                position = line_end + 1
+                if not line:
+                    if position != len(body):
+                        return None, {}, "Malformed aws-chunked body: extra data after trailer"
+                    return bytes(decoded), trailers, None
+                try:
+                    name, value = line.decode("ascii").split(":", 1)
+                except (UnicodeDecodeError, ValueError):
+                    return None, {}, "Malformed aws-chunked body: invalid trailer"
+                name = name.strip().lower()
+                if not name or name in trailers:
+                    return None, {}, "Malformed aws-chunked body: duplicate or empty trailer"
+                trailers[name] = value.strip()
+            return None, {}, "Malformed aws-chunked body: incomplete trailer"
 
         if chunk_size < 0 or position + chunk_size > len(body):
-            return None, "Malformed aws-chunked body: truncated chunk"
+            return None, {}, "Malformed aws-chunked body: truncated chunk"
 
+        if signed_chunks is not None:
+            signed_chunks.append({
+                "hash": hashlib.sha256(body[position:position + chunk_size]).hexdigest(),
+                "signature": match.group(2).decode("ascii"),
+            })
         decoded.extend(body[position:position + chunk_size])
         position += chunk_size
 
@@ -108,9 +157,9 @@ def _unwrap_aws_chunked(body: bytes) -> tuple[Optional[bytes], Optional[str]]:
         elif body.startswith(b"\n", position):
             position += 1
         else:
-            return None, "Malformed aws-chunked body: missing chunk data terminator"
+            return None, {}, "Malformed aws-chunked body: missing chunk data terminator"
 
-    return None, "Malformed aws-chunked body: missing terminal zero chunk"
+    return None, {}, "Malformed aws-chunked body: missing terminal zero chunk"
 
 
 def _is_aws_chunked(headers: dict) -> bool:
@@ -146,6 +195,8 @@ def _remove_aws_chunked_encoding(headers: dict) -> None:
 def _normalize_outbound_payload(
     headers: dict,
     body: Optional[bytes],
+    endpoint: str,
+    signed_stream_verified: bool = False,
 ) -> tuple[bytes, dict, Optional[Response]]:
     outbound_body = body or b""
     outbound_headers = dict(headers)
@@ -153,7 +204,8 @@ def _normalize_outbound_payload(
     if not _is_aws_chunked(outbound_headers):
         return outbound_body, outbound_headers, None
 
-    outbound_body, unwrap_error = _unwrap_aws_chunked(outbound_body)
+    signed_chunks = [] if signed_stream_verified else None
+    outbound_body, trailers, unwrap_error = _unwrap_aws_chunked(outbound_body, signed_chunks)
     if unwrap_error:
         logger.warning("Rejected malformed aws-chunked upload: %s", unwrap_error)
         return b"", outbound_headers, Response(
@@ -161,6 +213,8 @@ def _normalize_outbound_payload(
             status_code=400,
             media_type="application/xml",
         )
+    if outbound_body is None:
+        raise RuntimeError("Chunk decoder returned neither a body nor an error")
 
     declared_length = _header_value(outbound_headers, "x-amz-decoded-content-length")
     if declared_length is not None:
@@ -185,7 +239,61 @@ def _normalize_outbound_payload(
                 media_type="application/xml",
             )
 
+    if signed_stream_verified:
+        trailers.pop("x-amz-trailer-signature", None)
+    declared = _header_value(outbound_headers, "x-amz-trailer")
+    declared_names = {name.strip().lower() for name in declared.split(",")} if declared is not None else set()
+    if declared_names != set(trailers) or any(name not in _CHECKSUM_LENGTHS for name in trailers):
+        return b"", outbound_headers, Response(
+            content=_s3_error_xml("InvalidRequest", "Missing or unsupported checksum trailer"),
+            status_code=400, media_type="application/xml",
+        )
+
+    host = (urlsplit(endpoint).hostname or "").lower()
+    is_gcs = host == "storage.googleapis.com" or host.endswith(".storage.googleapis.com")
+    for name, value in trailers.items():
+        try:
+            checksum = base64.b64decode(value, validate=True)
+        except (binascii.Error, ValueError):
+            checksum = b""
+        if len(checksum) != _CHECKSUM_LENGTHS[name] or _header_value(outbound_headers, name) is not None:
+            return b"", outbound_headers, Response(
+                content=_s3_error_xml("InvalidRequest", "Invalid or duplicate checksum trailer"),
+                status_code=400, media_type="application/xml",
+            )
+        if not is_gcs:
+            outbound_headers[name] = value
+            continue
+        if name == "x-amz-checksum-crc32c":
+            if _header_value(outbound_headers, "x-goog-hash") is not None:
+                return b"", outbound_headers, Response(
+                    content=_s3_error_xml("InvalidRequest", "Conflicting checksum headers"),
+                    status_code=400, media_type="application/xml",
+                )
+            outbound_headers["x-goog-hash"] = f"crc32c={value}"
+            continue
+
+        if name == "x-amz-checksum-crc32":
+            calculated = zlib.crc32(outbound_body).to_bytes(4, "big")
+        elif name == "x-amz-checksum-crc64nvme":
+            calculated = crc64nvme(outbound_body).to_bytes(8, "big")
+        elif name == "x-amz-checksum-sha1":
+            calculated = hashlib.sha1(outbound_body).digest()
+        else:
+            calculated = hashlib.sha256(outbound_body).digest()
+        if not hmac.compare_digest(checksum, calculated):
+            return b"", outbound_headers, Response(
+                content=_s3_error_xml("BadDigest", "Checksum does not match the uploaded data"),
+                status_code=400, media_type="application/xml",
+            )
+        if _header_value(outbound_headers, "content-md5") is None:
+            outbound_headers["content-md5"] = base64.b64encode(
+                hashlib.md5(outbound_body, usedforsecurity=False).digest()
+            ).decode("ascii")
+
     _remove_headers(outbound_headers, _AWS_CHUNKED_WRAPPER_HEADERS)
+    if is_gcs and trailers:
+        _remove_headers(outbound_headers, frozenset({"x-amz-sdk-checksum-algorithm"}))
     _remove_aws_chunked_encoding(outbound_headers)
     return outbound_body, outbound_headers, None
 
@@ -373,7 +481,8 @@ class S3ProxyClient:
         path: str,
         headers: dict,
         query_params: dict,
-        body: Optional[bytes] = None
+        body: Optional[bytes] = None,
+        signed_stream_verified: bool = False,
     ) -> Response:
         """Proxy an S3 request to the backend storage, re-signing with backend credentials."""
         path_parts = [p for p in path.split('/') if p]
@@ -396,7 +505,7 @@ class S3ProxyClient:
         # The inbound path may use an alias; the backend only knows its own bucket_name.
         url = self._build_backend_url(zone_backend, path, query_params)
         outbound_body, outbound_headers, normalization_error = _normalize_outbound_payload(
-            headers, body
+            headers, body, zone_backend.endpoint, signed_stream_verified
         )
         if normalization_error:
             return normalization_error
@@ -461,7 +570,7 @@ class S3ProxyClient:
         """
         allow = {
             # Request payload metadata
-            'content-type', 'content-md5', 'content-encoding',
+            'content-type', 'content-md5', 'content-encoding', 'x-goog-hash',
             'content-language', 'content-disposition',
             # Caching / conditional requests
             'cache-control', 'expires',

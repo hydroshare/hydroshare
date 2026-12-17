@@ -72,6 +72,7 @@ def verify_signature_sync(
     query_params: dict,
     payload_hash: str,
     auth_info: dict,
+    streaming: Optional[dict] = None,
 ) -> dict:
     """Delegate SigV4 verification to micro-auth.
 
@@ -87,6 +88,8 @@ def verify_signature_sync(
         "payload_hash": payload_hash,
         "auth_info": auth_info,
     }
+    if streaming is not None:
+        payload["streaming"] = streaming
 
     try:
         with httpx.Client(timeout=AUTH_SERVICE_TIMEOUT) as client:

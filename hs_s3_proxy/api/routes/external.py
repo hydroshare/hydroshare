@@ -14,12 +14,20 @@ from api.lib.s3_auth import (
     parse_presigned_auth_query,
     parse_s3_path,
 )
-from api.lib.s3_proxy import S3ProxyClient
+from api.lib.s3_proxy import S3ProxyClient, _is_aws_chunked, _s3_error_xml, _unwrap_aws_chunked
 
 logger = logging.getLogger("hs_s3_proxy")
 DEBUG_HEADERS = os.environ.get("S3_PROXY_DEBUG_HEADERS", "false").lower() == "true"
 
 RESOURCE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+SIGNED_STREAMS = {
+    "STREAMING-AWS4-HMAC-SHA256-PAYLOAD",
+    "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER",
+}
+
+
+def _invalid_stream(message):
+    return Response(content=_s3_error_xml("InvalidRequest", message), status_code=400, media_type="application/xml")
 
 
 def _parse_delete_object_keys(body: bytes) -> list[str]:
@@ -61,12 +69,34 @@ def _verify_sigv4_request(method, path, headers, query_params, body, auth_info, 
     if not payload_hash:
         payload_hash = hashlib.sha256(body if body else b'').hexdigest()
 
+    streaming = None
+    if payload_hash in SIGNED_STREAMS:
+        chunks = []
+        if not _is_aws_chunked(headers):
+            return None, _invalid_stream("Missing aws-chunked encoding")
+        _, trailers, error = _unwrap_aws_chunked(body, chunks)
+        if error:
+            return None, _invalid_stream(error)
+        trailer_signature = trailers.pop("x-amz-trailer-signature", None)
+        has_trailer = payload_hash.endswith("-TRAILER")
+        if (has_trailer and (not trailers or not trailer_signature
+                             or not re.fullmatch(r"[0-9a-f]{64}", trailer_signature))
+                or not has_trailer and (trailers or trailer_signature)):
+            return None, _invalid_stream("Invalid signed trailer")
+        streaming = {"chunks": chunks, "trailers": trailers, "trailer_signature": trailer_signature}
+    elif payload_hash.startswith("STREAMING-") and payload_hash != "STREAMING-UNSIGNED-PAYLOAD-TRAILER":
+        return None, _invalid_stream("Unsupported streaming signature")
+
+    verification_args = {}
+    if streaming is not None:
+        verification_args["streaming"] = streaming
     result = verify_signature_sync(
         method=method, path=path, headers=headers,
         query_params=query_params, payload_hash=payload_hash,
         auth_info=auth_info,
+        **verification_args,
     )
-    if result.get("allow"):
+    if result.get("allow") and (streaming is None or result.get("streaming_verified") is True):
         return result.get("user_id"), None
 
     error = result.get("reason")
@@ -214,9 +244,16 @@ async def proxy_s3_request(request: Request, full_path: str, background_tasks: B
     logger.info(f"Access granted for user {username} to {action} on {authz_bucket}/{authz_prefix}")
 
     try:
+        proxy_args = {}
+        payload_hash = headers.get("x-amz-content-sha256")
+        if not payload_hash and is_presigned:
+            payload_hash = _get_query_value_case_insensitive(query_params, "X-Amz-Content-Sha256")
+        if payload_hash in SIGNED_STREAMS:
+            proxy_args["signed_stream_verified"] = True
         response = await s3_proxy.proxy_request(
             method=method, path=path, headers=headers,
-            query_params=query_params, body=body if body else None
+            query_params=query_params, body=body if body else None,
+            **proxy_args,
         )
     except Exception as e:
         logger.error(f"Error proxying request: {e}", exc_info=True)

@@ -2,6 +2,11 @@
 
 S3 authorization and service account management service for HydroShare.
 
+Signed `aws-chunked` uploads require compatible versions of both `hs-s3-auth`
+and `hs-s3-proxy`. Deploy the auth service first; signed uploads are rejected
+until the proxy also sends chunk and trailer signatures for verification. The
+proxy fails closed if the auth service does not confirm streaming verification.
+
 ## Standing up the service
 
 From the `hs_s3_auth/` directory:
