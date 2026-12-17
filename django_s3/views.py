@@ -73,6 +73,10 @@ def _recaptcha_configured():
     return bool(settings.RECAPTCHA_ENTERPRISE_SITE_KEY and settings.RECAPTCHA_ENTERPRISE_PROJECT_ID)
 
 
+def _wants_download_url(request):
+    return is_ajax(request) and request.headers.get("X-Download-Response") == "url"
+
+
 def _build_budget_rejection_response(budget, request):
     """Build a rejection response based on request type."""
     if budget.result == 1 and _is_browser_request(request) and _recaptcha_configured():
@@ -411,7 +415,7 @@ def _download(request, path, use_async, budget, recaptcha_bypass=False, *args, *
                     response = HttpResponse()
                     response.content = content_msg
                     return response
-        elif is_ajax(request):
+        elif is_ajax(request) and not _wants_download_url(request):
             payload = res.bag_url
             if recaptcha_bypass:
                 pre_download_resource.send(sender=resource_cls, resource=res, request=request)
@@ -481,6 +485,10 @@ def _download(request, path, use_async, budget, recaptcha_bypass=False, *args, *
     signed_url = istorage.signed_url(s3_output_path, ResponseContentDisposition=f'attachment; filename="{filename}"')
     if is_bag_download:
         _record_bag_download(res)
+    if _wants_download_url(request):
+        response = JsonResponse({"download_url": signed_url})
+        response["Cache-Control"] = "private, no-store"
+        return response
     return HttpResponseRedirect(signed_url)
 
 

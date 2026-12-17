@@ -674,6 +674,103 @@ class DownloadAuthenticationTests(BudgetTestMixin, TestCase):
         backend.get_or_create_user.assert_called_with("keycloak-token", None, None)
 
 
+class DownloadUrlResponseTests(TestCase):
+    @override_settings(RECAPTCHA_ENTERPRISE_SITE_KEY="test-key", RECAPTCHA_ENTERPRISE_PROJECT_ID="test-project")
+    @patch("django_s3.views.pre_download_file.send")
+    @patch("django_s3.views.check_resource_type")
+    @patch("django_s3.views.authorize")
+    @patch("django_s3.views.verify_recaptcha_token")
+    @patch("django_s3.views.charge_budget")
+    def test_exhausted_file_retry_returns_signed_url(self, charge, verify, authorize, _resource_type, tracking):
+        resource = Mock(resource_type="CompositeResource")
+        resource.is_folder.return_value = False
+        storage = resource.get_s3_storage.return_value
+        storage.exists.return_value = True
+        storage.size.return_value = 5
+        storage.signed_url.return_value = "https://example.com/signed"
+        authorize.return_value = (resource, True, None)
+        charge.side_effect = [
+            BudgetResult("requests", 10, 1, 9, 1, 0),
+            BudgetResult("bytes", 10, 1, 0, 5, 1),
+        ]
+        verify.return_value.valid = True
+        path = "/django_s3/rest_download/resource/data/contents/file"
+        headers = {"HTTP_X_REQUESTED_WITH": "XMLHttpRequest", "HTTP_X_DOWNLOAD_RESPONSE": "url"}
+
+        rejected = Client().get(path, **headers)
+        self.assertEqual(rejected.status_code, 429)
+        self.assertEqual(rejected["RateLimit-Resource"], "bytes")
+        tracking.assert_not_called()
+        response = Client().get(path, HTTP_X_RECAPTCHA_TOKEN="valid-token", **headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"download_url": "https://example.com/signed"})
+        self.assertEqual(charge.call_count, 2)
+        verify.assert_called_once_with("valid-token")
+        tracking.assert_called_once()
+
+    @patch("django_s3.views.pre_download_file.send")
+    @patch("django_s3.views.check_resource_type")
+    @patch("django_s3.views.authorize")
+    @patch("django_s3.views.charge_budget")
+    def test_file_url_response_and_browser_redirect(self, charge, authorize, _resource_type, tracking):
+        resource = Mock(resource_type="CompositeResource")
+        resource.is_folder.return_value = False
+        storage = resource.get_s3_storage.return_value
+        storage.exists.return_value = True
+        storage.size.return_value = 5
+        storage.signed_url.return_value = "https://example.com/signed"
+        authorize.return_value = (resource, True, None)
+        charge.side_effect = lambda name, cost: BudgetResult(name, 100, 1, 90, cost, 0)
+        path = "resource/data/contents/file"
+
+        for headers, expected_status in [
+            ({"HTTP_X_REQUESTED_WITH": "XMLHttpRequest", "HTTP_X_DOWNLOAD_RESPONSE": "url"}, 200),
+            ({}, 302),
+            ({"HTTP_X_DOWNLOAD_RESPONSE": "url"}, 302),
+        ]:
+            with self.subTest(headers=headers):
+                request = RequestFactory().get("/django_s3/rest_download/" + path, **headers)
+                request.user = AnonymousUser()
+                response = download(request, path)
+                self.assertEqual(response.status_code, expected_status)
+                if expected_status == 200:
+                    self.assertEqual(json.loads(response.content), {"download_url": "https://example.com/signed"})
+                    self.assertEqual(response["Cache-Control"], "private, no-store")
+                else:
+                    self.assertEqual(response["Location"], "https://example.com/signed")
+        self.assertEqual(tracking.call_count, 3)
+
+    @patch("django_s3.views.pre_download_resource.send")
+    @patch("django_s3.views.pre_check_bag_flag.send")
+    @patch("django_s3.views.check_resource_type")
+    @patch("django_s3.views.authorize")
+    @patch("django_s3.views.charge_budget")
+    @patch("django_s3.views.verify_recaptcha_token")
+    def test_verified_cached_bag_url_charges_no_budgets(
+            self, verify, charge, authorize, _resource_type, _pre_check, tracking):
+        resource = Mock(resource_type="CompositeResource", bag_path="bags/resource.zip")
+        resource.getAVU.return_value = False
+        storage = resource.get_s3_storage.return_value
+        storage.exists.return_value = True
+        storage.size.return_value = 5
+        storage.signed_url.return_value = "https://example.com/signed"
+        authorize.return_value = (resource, True, None)
+        verify.return_value.valid = True
+        request = RequestFactory().get(
+            "/django_s3/rest_download/bags/resource.zip",
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest", HTTP_X_DOWNLOAD_RESPONSE="url",
+            HTTP_X_RECAPTCHA_TOKEN="valid-token",
+        )
+        request.user = AnonymousUser()
+
+        response = download(request, "bags/resource.zip")
+
+        self.assertEqual(json.loads(response.content), {"download_url": "https://example.com/signed"})
+        verify.assert_called_once_with("valid-token")
+        charge.assert_not_called()
+        tracking.assert_called_once()
+
+
 class RecaptchaBypassTests(BudgetTestMixin, SimpleTestCase):
     """Tests for reCAPTCHA token bypass of budget checks."""
 

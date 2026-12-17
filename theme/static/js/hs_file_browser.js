@@ -1561,86 +1561,6 @@ function previewData() {
     window.open(previewDataURL, '_blank');
 }
 
-let downloadVerificationQueue = $.Deferred().resolve().promise();
-
-function verifyDownload(url, retry) {
-    const result = $.Deferred();
-    const show = function () {
-        const finished = $.Deferred();
-        const modal = $('<div class="modal fade" tabindex="-1" role="dialog">' +
-            '<div class="modal-dialog"><div class="modal-content">' +
-            '<div class="modal-header"><button type="button" class="close" data-dismiss="modal">' +
-            '&times;</button><h4 class="modal-title">Verify download</h4></div>' +
-            '<div class="modal-body"><iframe title="Download verification" ' +
-            'style="width:100%;height:520px;border:0"></iframe></div></div></div></div>');
-        const frame = modal.find("iframe")[0];
-        const verifyUrl = new URL("/django_s3/download/verify", window.location.origin);
-        verifyUrl.searchParams.set("next", new URL(url, window.location.href).pathname +
-            new URL(url, window.location.href).search);
-        verifyUrl.searchParams.set("dialog", "1");
-        if (retry) {
-            verifyUrl.searchParams.set("retry", "1");
-        }
-        frame.src = verifyUrl.href;
-
-        function receiveToken(event) {
-            if (event.origin !== window.location.origin || event.source !== frame.contentWindow ||
-                !event.data || event.data.type !== "hydroshare-download-recaptcha" ||
-                typeof event.data.token !== "string" || !event.data.token) {
-                return;
-            }
-            result.resolve(event.data.token);
-            modal.modal("hide");
-        }
-
-        window.addEventListener("message", receiveToken);
-        modal.on("hidden.bs.modal", function () {
-            window.removeEventListener("message", receiveToken);
-            modal.remove();
-            if (result.state() === "pending") {
-                result.reject({cancelled: true});
-            }
-            finished.resolve();
-        });
-        $("body").append(modal);
-        modal.modal("show");
-        return finished.promise();
-    };
-    downloadVerificationQueue = downloadVerificationQueue.then(show, show);
-    return result.promise();
-}
-
-function requestDownloadTask(url) {
-    const result = $.Deferred();
-    function send(token) {
-        const headers = token ? {"X-Recaptcha-Token": token} : {};
-        $.ajax({type: "GET", url: url, headers: headers}).done(function (task) {
-            result.resolve(task);
-        }).fail(function (xhr) {
-            const unavailable = xhr.getResponseHeader &&
-                xhr.getResponseHeader("X-Download-Verification") === "unavailable";
-            const retryAfter = xhr.getResponseHeader && xhr.getResponseHeader("Retry-After");
-            if (xhr.status === 429 && retryAfter && !unavailable &&
-                new URL(url, window.location.href).origin === window.location.origin) {
-                verifyDownload(url, Boolean(token)).done(send).fail(function (error) {
-                    result.reject(error);
-                });
-            } else {
-                result.reject(xhr);
-            }
-        });
-    }
-    send();
-    return result.promise();
-}
-
-function showDownloadError(title, xhr) {
-    if (!xhr.cancelled) {
-        const message = xhr.responseText || "The download could not be started. Please try again.";
-        display_error_message(title, $("<div>").text(message).html());
-    }
-}
-
 function startDownload(zipFiles) {
     zipFiles = zipFiles || false;
     const downloadList = $("#fb-files-container li.ui-selected");
@@ -1683,10 +1603,9 @@ function startDownload(zipFiles) {
                 });
             }
             else {
-                let frameID = "download-frame-" + i;
-                console.log(url);
-                $("body").append("<iframe class='temp-download-frame' id='"
-                    + frameID + "' style='display:none;' src='" + url + "'></iframe>");
+                startFileDownload(url).fail(function (xhr) {
+                    showDownloadError("Failed to download file", xhr);
+                });
             }
         }
     }
