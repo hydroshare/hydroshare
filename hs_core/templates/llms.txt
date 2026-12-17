@@ -14,6 +14,7 @@ Access and limits:
 - Public resources and files can be read without signing in.
 - Anonymous access is rate limited. During periods of high download traffic, anonymous requests may be refused with HTTP 429.
 - Signed-in users are not subject to the anonymous limits.
+- Anonymous users may bypass the download rate limiting by downloading through the resource page in the HydroShare UI and completing a CAPTCHA challenge.
 
 Signing in:
 
