@@ -22,6 +22,10 @@ _INBOUND_AUTH_PARAMS = frozenset({
     'x-amz-signedheaders', 'x-amz-signature', 'x-amz-security-token',
     'x-amz-content-sha256',
 })
+_AWS_CHUNKED_WRAPPER_HEADERS = frozenset({
+    'x-amz-decoded-content-length',
+    'x-amz-trailer',
+})
 
 S3_PROXY_POOL_MAX_CONNECTIONS = int(os.environ.get("S3_PROXY_POOL_MAX_CONNECTIONS", "50"))
 S3_PROXY_POOL_MAX_KEEPALIVE_CONNECTIONS = int(
@@ -62,7 +66,7 @@ def _header_value(headers: dict, name: str) -> Optional[str]:
 def _unwrap_aws_chunked(body: bytes) -> tuple[Optional[bytes], Optional[str]]:
     """Decode an AWS streaming checksum body and return it with any error."""
     if not body:
-        return b"", None
+        return None, "Malformed aws-chunked body: missing terminal zero chunk"
 
     decoded = bytearray()
     position = 0
@@ -107,6 +111,83 @@ def _unwrap_aws_chunked(body: bytes) -> tuple[Optional[bytes], Optional[str]]:
             return None, "Malformed aws-chunked body: missing chunk data terminator"
 
     return None, "Malformed aws-chunked body: missing terminal zero chunk"
+
+
+def _is_aws_chunked(headers: dict) -> bool:
+    content_encoding = _header_value(headers, "content-encoding") or ""
+    encodings = {part.strip().lower() for part in content_encoding.split(",")}
+    return (
+        "aws-chunked" in encodings
+        or any(_header_value(headers, name) is not None for name in _AWS_CHUNKED_WRAPPER_HEADERS)
+    )
+
+
+def _remove_headers(headers: dict, names: frozenset[str]) -> None:
+    for key in list(headers):
+        if str(key).lower() in names:
+            del headers[key]
+
+
+def _remove_aws_chunked_encoding(headers: dict) -> None:
+    content_encoding = _header_value(headers, "content-encoding")
+    if content_encoding is None:
+        return
+
+    remaining = [
+        part.strip()
+        for part in content_encoding.split(",")
+        if part.strip().lower() != "aws-chunked"
+    ]
+    _remove_headers(headers, frozenset({"content-encoding"}))
+    if remaining:
+        headers["content-encoding"] = ", ".join(remaining)
+
+
+def _normalize_outbound_payload(
+    headers: dict,
+    body: Optional[bytes],
+) -> tuple[bytes, dict, Optional[Response]]:
+    outbound_body = body or b""
+    outbound_headers = dict(headers)
+
+    if not _is_aws_chunked(outbound_headers):
+        return outbound_body, outbound_headers, None
+
+    outbound_body, unwrap_error = _unwrap_aws_chunked(outbound_body)
+    if unwrap_error:
+        logger.warning("Rejected malformed aws-chunked upload: %s", unwrap_error)
+        return b"", outbound_headers, Response(
+            content=_s3_error_xml("InvalidRequest", unwrap_error),
+            status_code=400,
+            media_type="application/xml",
+        )
+
+    declared_length = _header_value(outbound_headers, "x-amz-decoded-content-length")
+    if declared_length is not None:
+        try:
+            expected_length = int(declared_length)
+        except (TypeError, ValueError):
+            return b"", outbound_headers, Response(
+                content=_s3_error_xml(
+                    "InvalidRequest",
+                    "x-amz-decoded-content-length must be a non-negative integer",
+                ),
+                status_code=400,
+                media_type="application/xml",
+            )
+        if expected_length < 0 or len(outbound_body) != expected_length:
+            return b"", outbound_headers, Response(
+                content=_s3_error_xml(
+                    "InvalidRequest",
+                    "Decoded content length does not match x-amz-decoded-content-length",
+                ),
+                status_code=400,
+                media_type="application/xml",
+            )
+
+    _remove_headers(outbound_headers, _AWS_CHUNKED_WRAPPER_HEADERS)
+    _remove_aws_chunked_encoding(outbound_headers)
+    return outbound_body, outbound_headers, None
 
 
 @dataclass
@@ -234,6 +315,55 @@ class S3ProxyClient:
         """Return True when *bucket* exists in S3_ZONE_CONFIG or in one of its aliases."""
         return bucket in self._zone_backends
 
+    def _build_backend_url(
+        self,
+        zone_backend: _ZoneBackend,
+        path: str,
+        query_params: dict,
+    ) -> str:
+        path_segments = path.split('/')
+        for i, segment in enumerate(path_segments):
+            if segment:
+                path_segments[i] = zone_backend.bucket_name
+                break
+
+        encoded_path = '/'.join(quote(part, safe='') for part in path_segments)
+        url = f"{zone_backend.endpoint}{encoded_path}"
+        backend_params = {
+            key: value
+            for key, value in query_params.items()
+            if key.lower() not in _INBOUND_AUTH_PARAMS
+        }
+        if backend_params:
+            # quote, not quote_plus: botocore signs '+' literally but GCS
+            # canonicalizes it as a space.
+            url = f"{url}?{urlencode(backend_params, quote_via=quote)}"
+        return url
+
+    def _prepare_backend_request(
+        self,
+        method: str,
+        url: str,
+        zone_backend: _ZoneBackend,
+        headers: dict,
+        body: bytes,
+    ) -> dict:
+        outbound_headers = self._filter_headers(headers)
+        if zone_backend.signer:
+            aws_req = AWSRequest(
+                method=method,
+                url=url,
+                data=body,
+                headers=outbound_headers,
+            )
+            zone_backend.signer.add_auth(aws_req)
+            outbound_headers = dict(aws_req.headers)
+
+        # GCS frontends may append gzip(gfe), so this transport header
+        # must not be signed.
+        outbound_headers["accept-encoding"] = "identity"
+        return outbound_headers
+
     async def close(self) -> None:
         await self._client.aclose()
 
@@ -264,94 +394,15 @@ class S3ProxyClient:
             )
 
         # The inbound path may use an alias; the backend only knows its own bucket_name.
-        path_segments = path.split('/')
-        for i, segment in enumerate(path_segments):
-            if segment:
-                path_segments[i] = zone_backend.bucket_name
-                break
-        encoded_parts = [quote(part, safe='') for part in path_segments]
-        encoded_path = '/'.join(encoded_parts)
-        url = f"{zone_backend.endpoint}{encoded_path}"
-        backend_params = {k: v for k, v in query_params.items()
-                          if k.lower() not in _INBOUND_AUTH_PARAMS}
-        if backend_params:
-            # quote, not quote_plus: botocore signs '+' literally but GCS canonicalizes
-            # it as a space, so keys with spaces fail with SignatureDoesNotMatch.
-            url = f"{url}?{urlencode(backend_params, quote_via=quote)}"
-
-        outbound_body = body or b""
-        outbound_headers = dict(headers)
-
-        content_encoding = _header_value(outbound_headers, "content-encoding") or ""
-        encoding_parts = [part.strip() for part in content_encoding.split(",")]
-        is_aws_chunked = (
-            "aws-chunked" in [part.lower() for part in encoding_parts]
-            or _header_value(outbound_headers, "x-amz-decoded-content-length") is not None
-            or _header_value(outbound_headers, "x-amz-trailer") is not None
+        url = self._build_backend_url(zone_backend, path, query_params)
+        outbound_body, outbound_headers, normalization_error = _normalize_outbound_payload(
+            headers, body
         )
-
-        if is_aws_chunked:
-            outbound_body, unwrap_error = _unwrap_aws_chunked(outbound_body)
-            if unwrap_error:
-                logger.warning("Rejected malformed aws-chunked upload: %s", unwrap_error)
-                return Response(
-                    content=_s3_error_xml("InvalidRequest", unwrap_error),
-                    status_code=400,
-                    media_type="application/xml",
-                )
-
-            declared_length = _header_value(outbound_headers, "x-amz-decoded-content-length")
-            if declared_length is not None:
-                try:
-                    expected_length = int(declared_length)
-                except (TypeError, ValueError):
-                    return Response(
-                        content=_s3_error_xml(
-                            "InvalidRequest",
-                            "x-amz-decoded-content-length must be a non-negative integer",
-                        ),
-                        status_code=400,
-                        media_type="application/xml",
-                    )
-                if expected_length < 0 or len(outbound_body) != expected_length:
-                    return Response(
-                        content=_s3_error_xml(
-                            "InvalidRequest",
-                            "Decoded content length does not match x-amz-decoded-content-length",
-                        ),
-                        status_code=400,
-                        media_type="application/xml",
-                    )
-
-            for key in list(outbound_headers):
-                header_name = str(key).lower()
-                if header_name in {
-                    "x-amz-decoded-content-length",
-                    "x-amz-trailer",
-                }:
-                    del outbound_headers[key]
-
-            for key in list(outbound_headers):
-                if str(key).lower() == "content-encoding":
-                    remaining_encodings = [
-                        part.strip()
-                        for part in content_encoding.split(",")
-                        if part.strip().lower() != "aws-chunked"
-                    ]
-                    if remaining_encodings:
-                        outbound_headers[key] = ", ".join(remaining_encodings)
-                    else:
-                        del outbound_headers[key]
-
-        outbound_headers = self._filter_headers(outbound_headers)
-
-        if zone_backend.signer:
-            aws_req = AWSRequest(method=method, url=url, data=outbound_body, headers=outbound_headers)
-            zone_backend.signer.add_auth(aws_req)
-            outbound_headers = dict(aws_req.headers)
-
-        # GCS frontends may append gzip(gfe), so this transport header must not be signed.
-        outbound_headers["accept-encoding"] = "identity"
+        if normalization_error:
+            return normalization_error
+        outbound_headers = self._prepare_backend_request(
+            method, url, zone_backend, outbound_headers, outbound_body
+        )
 
         logger.info(f"Proxying {method} request to {url}")
 

@@ -230,6 +230,71 @@ async def test_proxy_rejects_aws_chunked_decoded_length_mismatch(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_proxy_preserves_other_content_encodings(monkeypatch):
+    monkeypatch.setenv(
+        "S3_ZONE_CONFIG",
+        json.dumps({
+            "hydroshare": {
+                "bucket_name": "resource",
+                "aws_s3_endpoint_url": "http://minio:9000",
+            }
+        }),
+    )
+    proxy = S3ProxyClient()
+    captured = {}
+
+    async def fake_send(request, **kwargs):
+        captured["body"] = request.content
+        captured["headers"] = dict(request.headers)
+        return httpx.Response(200, request=request)
+
+    monkeypatch.setattr(proxy._client, "send", fake_send)
+
+    try:
+        response = await proxy.proxy_request(
+            method="PUT",
+            path="/resource/object.bin",
+            headers={
+                "content-encoding": "gzip, aws-chunked",
+                "x-amz-decoded-content-length": "7",
+            },
+            query_params={},
+            body=b"7\r\npayload\r\n0\r\n\r\n",
+        )
+        assert response.status_code == 200
+        assert captured["body"] == b"payload"
+        assert captured["headers"]["content-encoding"] == "gzip"
+    finally:
+        await proxy.close()
+
+
+@pytest.mark.asyncio
+async def test_proxy_rejects_empty_aws_chunked_body(monkeypatch):
+    monkeypatch.setenv(
+        "S3_ZONE_CONFIG",
+        json.dumps({
+            "hydroshare": {
+                "bucket_name": "resource",
+                "aws_s3_endpoint_url": "http://minio:9000",
+            }
+        }),
+    )
+    proxy = S3ProxyClient()
+
+    try:
+        response = await proxy.proxy_request(
+            method="PUT",
+            path="/resource/empty.bin",
+            headers={"content-encoding": "aws-chunked"},
+            query_params={},
+            body=b"",
+        )
+        assert response.status_code == 400
+    finally:
+        await proxy.close()
+
+
+@pytest.mark.asyncio
 async def test_proxy_rejects_malformed_aws_chunked_body(monkeypatch):
     monkeypatch.setenv(
         "S3_ZONE_CONFIG",
