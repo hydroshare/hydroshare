@@ -18,7 +18,8 @@ from botocore.auth import S3SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 from fastapi import Response
-from fastapi.responses import StreamingResponse
+
+from api.lib.s3_transport import forward_request
 
 logger = logging.getLogger("hs_s3_proxy")
 
@@ -45,20 +46,6 @@ S3_PROXY_POOL_MAX_CONNECTIONS = int(os.environ.get("S3_PROXY_POOL_MAX_CONNECTION
 S3_PROXY_POOL_MAX_KEEPALIVE_CONNECTIONS = int(
     os.environ.get("S3_PROXY_POOL_MAX_KEEPALIVE_CONNECTIONS", "20")
 )
-
-
-def _latin1_safe(value: str) -> str:
-    """Make a backend response header value survive starlette's latin-1 header encoding.
-
-    GCS echoes response-content-disposition back verbatim, so a filename with non-latin-1
-    characters (e.g. the U+202F in macOS screenshot names) would otherwise raise
-    UnicodeEncodeError. Re-encoding puts the backend's original UTF-8 bytes on the wire.
-    """
-    try:
-        value.encode('latin-1')
-        return value
-    except UnicodeEncodeError:
-        return value.encode('utf-8').decode('latin-1')
 
 
 def _s3_error_xml(code: str, message: str) -> bytes:
@@ -162,6 +149,14 @@ def _unwrap_aws_chunked(
     return None, {}, "Malformed aws-chunked body: missing terminal zero chunk"
 
 
+@dataclass(frozen=True)
+class VerifiedChunkedPayload:
+    """Decoded payload and trailers accepted by the signature service."""
+
+    body: bytes
+    trailers: dict[str, str]
+
+
 def _is_aws_chunked(headers: dict) -> bool:
     content_encoding = _header_value(headers, "content-encoding") or ""
     encodings = {part.strip().lower() for part in content_encoding.split(",")}
@@ -196,7 +191,7 @@ def _normalize_outbound_payload(
     headers: dict,
     body: Optional[bytes],
     endpoint: str,
-    signed_stream_verified: bool = False,
+    verified_stream: Optional[VerifiedChunkedPayload] = None,
 ) -> tuple[bytes, dict, Optional[Response]]:
     outbound_body = body or b""
     outbound_headers = dict(headers)
@@ -204,17 +199,21 @@ def _normalize_outbound_payload(
     if not _is_aws_chunked(outbound_headers):
         return outbound_body, outbound_headers, None
 
-    signed_chunks = [] if signed_stream_verified else None
-    outbound_body, trailers, unwrap_error = _unwrap_aws_chunked(outbound_body, signed_chunks)
-    if unwrap_error:
-        logger.warning("Rejected malformed aws-chunked upload: %s", unwrap_error)
-        return b"", outbound_headers, Response(
-            content=_s3_error_xml("InvalidRequest", unwrap_error),
-            status_code=400,
-            media_type="application/xml",
-        )
-    if outbound_body is None:
-        raise RuntimeError("Chunk decoder returned neither a body nor an error")
+    if verified_stream is not None:
+        outbound_body = verified_stream.body
+        trailers = dict(verified_stream.trailers)
+    else:
+        decoded_body, trailers, unwrap_error = _unwrap_aws_chunked(outbound_body)
+        if unwrap_error:
+            logger.warning("Rejected malformed aws-chunked upload: %s", unwrap_error)
+            return b"", outbound_headers, Response(
+                content=_s3_error_xml("InvalidRequest", unwrap_error),
+                status_code=400,
+                media_type="application/xml",
+            )
+        if decoded_body is None:
+            raise RuntimeError("Chunk decoder returned neither a body nor an error")
+        outbound_body = decoded_body
 
     declared_length = _header_value(outbound_headers, "x-amz-decoded-content-length")
     if declared_length is not None:
@@ -239,8 +238,6 @@ def _normalize_outbound_payload(
                 media_type="application/xml",
             )
 
-    if signed_stream_verified:
-        trailers.pop("x-amz-trailer-signature", None)
     declared = _header_value(outbound_headers, "x-amz-trailer")
     declared_names = {name.strip().lower() for name in declared.split(",")} if declared is not None else set()
     if declared_names != set(trailers) or any(name not in _CHECKSUM_LENGTHS for name in trailers):
@@ -482,7 +479,7 @@ class S3ProxyClient:
         headers: dict,
         query_params: dict,
         body: Optional[bytes] = None,
-        signed_stream_verified: bool = False,
+        verified_stream: Optional[VerifiedChunkedPayload] = None,
     ) -> Response:
         """Proxy an S3 request to the backend storage, re-signing with backend credentials."""
         path_parts = [p for p in path.split('/') if p]
@@ -505,7 +502,7 @@ class S3ProxyClient:
         # The inbound path may use an alias; the backend only knows its own bucket_name.
         url = self._build_backend_url(zone_backend, path, query_params)
         outbound_body, outbound_headers, normalization_error = _normalize_outbound_payload(
-            headers, body, zone_backend.endpoint, signed_stream_verified
+            headers, body, zone_backend.endpoint, verified_stream
         )
         if normalization_error:
             return normalization_error
@@ -516,34 +513,7 @@ class S3ProxyClient:
         logger.info(f"Proxying {method} request to {url}")
 
         try:
-            request = self._client.build_request(
-                method=method, url=url, headers=outbound_headers,
-                content=outbound_body if outbound_body else None,
-            )
-            response = await self._client.send(request, follow_redirects=False, stream=True)
-            response_headers = self._filter_response_headers(dict(response.headers))
-            if response.status_code == 206:
-                response_headers = {
-                    name: value for name, value in response_headers.items()
-                    if not name.lower().startswith("x-amz-checksum-")
-                }
-            if method.upper() == "HEAD":
-                upstream_length = response.headers.get("content-length")
-                if upstream_length is not None:
-                    response_headers["content-length"] = upstream_length
-                await response.aclose()
-                return Response(status_code=response.status_code, headers=response_headers)
-
-            async def stream_response():
-                try:
-                    async for chunk in response.aiter_raw():
-                        yield chunk
-                finally:
-                    await response.aclose()
-
-            return StreamingResponse(
-                stream_response(), status_code=response.status_code, headers=response_headers
-            )
+            return await forward_request(self._client, method, url, outbound_headers, outbound_body)
 
         except httpx.TimeoutException:
             logger.error("Timeout proxying request")
@@ -584,12 +554,3 @@ class S3ProxyClient:
             or (k.lower().startswith('x-amz-')
                 and k.lower() not in {'x-amz-date', 'x-amz-content-sha256', 'x-amz-security-token', })
         }
-
-    def _filter_response_headers(self, headers: dict) -> dict:
-        """Filter out hop-by-hop headers from the backend response."""
-        exclude = {
-            'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
-            'te', 'trailer', 'transfer-encoding', 'upgrade',
-            'content-encoding', 'content-length'
-        }
-        return {k: _latin1_safe(v) for k, v in headers.items() if k.lower() not in exclude}
