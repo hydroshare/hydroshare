@@ -79,6 +79,10 @@ def _wants_download_url(request):
 
 def _build_budget_rejection_response(budget, request):
     """Build a rejection response based on request type."""
+    logger.debug(
+        "Anonymous download budget rejected: resource=%s result=%s cost=%s remaining=%s capacity=%s",
+        budget.resource, budget.result, budget.cost, budget.remaining, budget.capacity,
+    )
     if budget.result == 1 and _is_browser_request(request) and _recaptcha_configured():
         return_url = request.get_full_path()
         verify_url = f"{reverse('download_verify')}?{urlencode({'next': return_url})}"
@@ -122,7 +126,8 @@ def _charge_build_byte_budget(input_size, overhead_factor, request):
     ))
     try:
         budget = charge_budget("bytes", estimated_output_size)
-    except RedisError:
+    except RedisError as exc:
+        logger.debug("Anonymous download budget Redis error while charging estimated build bytes: %s", exc)
         return unavailable_response()
     if budget.result:
         return _build_budget_rejection_response(budget, request)
@@ -152,7 +157,8 @@ def download(request, path, use_async=True,
         if not recaptcha_bypass:
             try:
                 budget = charge_budget("requests", 1)
-            except RedisError:
+            except RedisError as exc:
+                logger.debug("Anonymous download budget Redis error while charging requests: %s", exc)
                 return unavailable_response()
             if budget.result:
                 return _build_budget_rejection_response(budget, request)
@@ -461,7 +467,8 @@ def _download(request, path, use_async, budget, recaptcha_bypass=False, *args, *
     if budget is not None and not recaptcha_bypass:
         try:
             byte_budget = charge_budget("bytes", flen)
-        except RedisError:
+        except RedisError as exc:
+            logger.debug("Anonymous download budget Redis error while charging download bytes: %s", exc)
             return unavailable_response()
         if byte_budget.result:
             return _build_budget_rejection_response(byte_budget, request)
