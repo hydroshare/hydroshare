@@ -1027,6 +1027,11 @@ BULK_UPDATE_CREATE_BATCH_SIZE = 1000
 ACCESS_CONTROL_CHANGE_ENDPOINT = None
 PUBLISHER_USER_NAME = "published"
 DEFAULT_QUOTA_VALUE = 20
+
+# Lifetime in seconds of presigned S3 URLs minted for immediate redirects from download()
+DOWNLOAD_PRESIGNED_URL_EXPIRY_SECONDS = 30
+# Lifetime in seconds of presigned S3 URLs returned as payloads of zip/bag background tasks
+TASK_PRESIGNED_URL_EXPIRY_SECONDS = 600
 DEFAULT_QUOTA_UNIT = "GB"
 
 BROKER_URL = 'redis://redis:6379/0'

@@ -3,6 +3,7 @@ import os
 import tempfile
 from urllib.parse import parse_qs, urlsplit
 
+from django.conf import settings
 from django.urls import reverse
 from rest_framework import status
 
@@ -124,6 +125,21 @@ class TestPublicZipEndpoint(HSRESTTestCase):
         redirect_query = parse_qs(redirect_location.query)
         self.assertEqual(redirect_query["zipped"], ["False"])
         self.assertEqual(redirect_query["aggregation"], ["False"])
+
+    def test_file_download_redirect_uses_direct_download_expiry(self):
+        rest_download_url = reverse(
+            "rest_download",
+            kwargs={"path": "{}/data/contents/foo/text.txt".format(self.pid)},
+        )
+
+        response = self.client.get(rest_download_url)
+
+        self.assertEqual(response.status_code, status.HTTP_302_FOUND)
+        query = parse_qs(urlsplit(response["Location"]).query)
+        self.assertEqual(
+            query["X-Amz-Expires"],
+            [str(settings.DOWNLOAD_PRESIGNED_URL_EXPIRY_SECONDS)],
+        )
 
     def test_unauthorized_resource_file_download_is_rejected_by_rest_download(self):
         resource_file_url = "/resource/{}/data/contents/foo/text.txt/".format(

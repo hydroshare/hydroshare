@@ -1,6 +1,9 @@
 import os
 import shutil
 import tempfile
+from urllib.parse import parse_qs, urlsplit
+
+from django.conf import settings
 from django.contrib.auth.models import Group
 from django.test import TestCase
 
@@ -71,6 +74,12 @@ class TestBagIt(TestCase):
         istorage = self.test_res.get_s3_storage()
         bag_path = self.test_res.bag_path
         self.assertFalse(istorage.exists(bag_path))
+
+    def test_create_bag_by_s3_returns_url_with_task_expiry(self):
+        url = create_bag_by_s3(self.test_res.short_id, create_zip=True)
+
+        query = parse_qs(urlsplit(url).query)
+        self.assertEqual(query["X-Amz-Expires"], [str(settings.TASK_PRESIGNED_URL_EXPIRY_SECONDS)])
 
     def test_bag_file_create_zip(self):
         def bag_modified():

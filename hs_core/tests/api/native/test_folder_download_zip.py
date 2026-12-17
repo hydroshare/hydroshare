@@ -1,4 +1,7 @@
 import os
+from urllib.parse import parse_qs, urlsplit
+
+from django.conf import settings
 from django.contrib.auth.models import Group
 from django.test import TestCase
 
@@ -86,3 +89,12 @@ class TestFolderDownloadZip(TestCase):
         create_temp_zip(self.res.short_id, input_path, output_path,
                         aggregation_name="multi_sites_formatted_version1.0.refts.json")
         self.assertTrue(self.istorage.exists(output_path))
+
+    def test_create_temp_zip_returns_url_with_task_expiry(self):
+        input_path = "{}/data/contents/foo".format(self.res.short_id)
+        output_path = "zips/rand/expiry/foo.zip"
+
+        url = create_temp_zip(self.res.short_id, input_path, output_path)
+
+        query = parse_qs(urlsplit(url).query)
+        self.assertEqual(query["X-Amz-Expires"], [str(settings.TASK_PRESIGNED_URL_EXPIRY_SECONDS)])

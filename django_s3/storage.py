@@ -391,8 +391,8 @@ class S3Storage(S3Storage):
         bucket, zone = bucket_and_zone(s3_bucket_name)
         self.connection(zone).Bucket(bucket).download_file(s3_bucket_name, local_file_path)
 
-    def signed_url(self, name, **kwargs):
-        return super().url(name.strip("/"), kwargs)
+    def signed_url(self, name, expire=None, **kwargs):
+        return super().url(name.strip("/"), kwargs, expire=expire)
 
     def url(self, name, url_download=False, zipped=False, aggregation=False):
         reverse_url = reverse("rest_download", kwargs={"path": name})
