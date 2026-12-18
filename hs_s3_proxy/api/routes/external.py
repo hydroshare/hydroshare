@@ -3,7 +3,7 @@ import os
 import hashlib
 import xml.etree.ElementTree as ET
 import re
-from fastapi import APIRouter, BackgroundTasks, Request, Response
+from fastapi import APIRouter, Request, Response
 from api.lib.auth_service import verify_signature_sync
 from api.lib.authorization import check_s3_authorization
 from api.lib.event_service import notify_s3_operation
@@ -18,6 +18,7 @@ from api.lib.s3_auth import (
 from api.lib.s3_proxy import (
     S3ProxyClient, VerifiedChunkedPayload, _is_aws_chunked, _s3_error_xml, _unwrap_aws_chunked,
 )
+from api.lib.s3_transport import BackendStreamingResponse
 
 logger = logging.getLogger("hs_s3_proxy")
 DEBUG_HEADERS = os.environ.get("S3_PROXY_DEBUG_HEADERS", "false").lower() == "true"
@@ -122,7 +123,7 @@ async def health_check():
 
 
 @router.api_route("/{full_path:path}", methods=["GET", "PUT", "POST", "DELETE", "HEAD"])
-async def proxy_s3_request(request: Request, full_path: str, background_tasks: BackgroundTasks):
+async def proxy_s3_request(request: Request, full_path: str):
     method = request.method
     headers = dict(request.headers)
     query_params = dict(request.query_params)
@@ -216,10 +217,15 @@ async def proxy_s3_request(request: Request, full_path: str, background_tasks: B
         return Response(content=b"<Error><Code>InternalError</Code><Message>Internal Server Error</Message></Error>",
                         status_code=500, media_type="application/xml")
 
-    await notify_s3_operation(
-        action=action, status_code=response.status_code, bucket=authz_bucket,
-        object_path=authz_prefix, prefixes=authz_prefixes, username=username,
-        user_id=user_id, zone=s3_proxy.zone_for_bucket(authz_bucket),
-        request=request, background_tasks=background_tasks,
-    )
+    try:
+        await notify_s3_operation(
+            action=action, status_code=response.status_code, bucket=authz_bucket,
+            object_path=authz_prefix, prefixes=authz_prefixes, username=username,
+            user_id=user_id, zone=s3_proxy.zone_for_bucket(authz_bucket),
+            request=request,
+        )
+    except BaseException:
+        if isinstance(response, BackendStreamingResponse):
+            await response.aclose()
+        raise
     return response

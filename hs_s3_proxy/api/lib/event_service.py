@@ -1,9 +1,10 @@
 import asyncio
 import logging
 import os
+from collections.abc import Awaitable
 
 import httpx
-from fastapi import BackgroundTasks, Request
+from fastapi import Request
 
 from api.lib.s3_auth import RESOURCE_ID_RE
 
@@ -99,7 +100,7 @@ async def post_s3_event(
 async def post_s3_download_event(
     bucket: str, object_path: str, username: str, user_id: int, zone: str,
 ) -> None:
-    """Notify the auth service after the proxy sends the file response."""
+    """Notify the auth service of a successful backend content response."""
     try:
         async with asyncio.timeout(DOWNLOAD_EVENT_DEADLINE):
             response = await DOWNLOAD_EVENT_CLIENT.post(
@@ -120,6 +121,8 @@ async def post_s3_download_event(
             "S3 download tracking request failed for %s/%s (%s)",
             bucket, object_path, type(exc).__name__,
         )
+    except Exception:
+        logger.exception("Unexpected error tracking S3 download for %s/%s", bucket, object_path)
     else:
         if response.status_code != 204:
             logger.warning(
@@ -138,38 +141,33 @@ async def notify_s3_operation(
     user_id: int,
     zone: str,
     request: Request,
-    background_tasks: BackgroundTasks,
 ) -> None:
+    notifications: list[Awaitable[object]] = []
     if action == "s3:GetObject" and status_code in (200, 206):
         content_path = object_path.split("/data/contents/", 1)
         if len(content_path) == 2 and RESOURCE_ID_RE.fullmatch(content_path[0]) and content_path[1]:
-            background_tasks.add_task(
-                post_s3_download_event, bucket=bucket, object_path=object_path,
-                username=username, user_id=user_id, zone=zone,
+            notifications.append(
+                post_s3_download_event(
+                    bucket=bucket, object_path=object_path, username=username, user_id=user_id, zone=zone,
+                )
             )
+    elif status_code not in (200, 204):
         return
-
-    if status_code not in (200, 204):
-        return
-    if action in ("s3:PutObject", "s3:CompleteMultipartUpload"):
+    elif action in ("s3:PutObject", "s3:CompleteMultipartUpload"):
         raw_size = request.headers.get("x-amz-decoded-content-length") or request.headers.get("content-length") or "0"
         try:
             file_size = int(raw_size)
         except (ValueError, TypeError):
             file_size = 0
-        await post_s3_event(
-            action=action, bucket=bucket, object_path=object_path,
-            username=username, user_id=user_id, file_size=file_size, zone=zone,
-            limiter=request.app.state.mutation_event_limiter,
+        notifications.append(
+            post_s3_event(
+                action=action, bucket=bucket, object_path=object_path,
+                username=username, user_id=user_id, file_size=file_size, zone=zone,
+                limiter=request.app.state.mutation_event_limiter,
+            )
         )
     elif action in ("s3:DeleteObject", "s3:DeleteObjects"):
         limiter = request.app.state.mutation_event_limiter
-
-        async def post_delete(event_path: str) -> None:
-            await post_s3_event(
-                action=action, bucket=bucket, object_path=event_path,
-                username=username, user_id=user_id, zone=zone, limiter=limiter,
-            )
 
         if action == "s3:DeleteObjects":
             request_slots = asyncio.Semaphore(2)
@@ -177,9 +175,20 @@ async def notify_s3_operation(
             async def post_bulk_delete(event_path: str) -> None:
                 async with request_slots:
                     async with limiter.bulk:
-                        await post_delete(event_path)
+                        await post_s3_event(
+                            action=action, bucket=bucket, object_path=event_path,
+                            username=username, user_id=user_id, zone=zone, limiter=limiter,
+                        )
 
-            await asyncio.gather(*(post_bulk_delete(path) for path in (prefixes or [object_path])))
+            notifications.extend(post_bulk_delete(path) for path in (prefixes or [object_path]))
         else:
-            await post_delete(object_path)
+            notifications.append(
+                post_s3_event(
+                    action=action, bucket=bucket, object_path=object_path,
+                    username=username, user_id=user_id, zone=zone, limiter=limiter,
+                )
+            )
+
+    await asyncio.gather(*notifications)
+    if notifications and action in ("s3:DeleteObject", "s3:DeleteObjects"):
         logger.info("Successfully proxied %s for user %s on %s/%s", action, username, bucket, object_path)

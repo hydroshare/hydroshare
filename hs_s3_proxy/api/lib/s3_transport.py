@@ -1,6 +1,24 @@
+from collections.abc import AsyncIterator
+
 import httpx
 from fastapi import Response
 from fastapi.responses import StreamingResponse
+
+
+class BackendStreamingResponse(StreamingResponse):
+    def __init__(self, response: httpx.Response, headers: dict[str, str]) -> None:
+        self.upstream = response
+        super().__init__(self._stream(), status_code=response.status_code, headers=headers)
+
+    async def _stream(self) -> AsyncIterator[bytes]:
+        try:
+            async for chunk in self.upstream.aiter_raw():
+                yield chunk
+        finally:
+            await self.aclose()
+
+    async def aclose(self) -> None:
+        await self.upstream.aclose()
 
 
 def _latin1_safe(value: str) -> str:
@@ -39,13 +57,4 @@ async def forward_request(
         await response.aclose()
         return Response(status_code=response.status_code, headers=response_headers)
 
-    async def stream_response():
-        try:
-            async for chunk in response.aiter_raw():
-                yield chunk
-        finally:
-            await response.aclose()
-
-    return StreamingResponse(
-        stream_response(), status_code=response.status_code, headers=response_headers
-    )
+    return BackendStreamingResponse(response, response_headers)
