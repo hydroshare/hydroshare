@@ -9,7 +9,8 @@ from hsmodels.schemas.enums import RelationType
 from unittest_parametrize import ParametrizedTestCase, parametrize, param
 
 from hs_core.hydroshare_atlas_discovery_collection import (
-    MongoDBClient, collect_file_to_catalog, delete_file_from_catalog, sync_resource_in_catalog
+    MongoDBClient, _resource_id_from_url, collect_file_to_catalog, delete_file_from_catalog,
+    sync_resource_in_catalog
 )
 
 
@@ -41,6 +42,10 @@ def _make_s3_response(metadata: dict) -> dict:
 
 REPLACED_BY = RelationType.isReplacedBy.value
 REPLACES = RelationType.isVersionOf.value
+
+V1 = "0a1b2c3d4e5f60718293a4b5c6d7e8f0"
+V2 = "1b2c3d4e5f60718293a4b5c6d7e8f901"
+V3 = "2c3d4e5f60718293a4b5c6d7e8f90122"
 
 
 def _s3_objects(objects: dict):
@@ -203,25 +208,25 @@ class TestSyncResourceInCatalog(ParametrizedTestCase):
 
     def test_resource_without_versions_is_indexed(self):
         self.mock_s3.get_object.side_effect = _s3_objects({
-            self._key("v1"): {**SAMPLE_METADATA, "creativeWorkStatus": {"name": "Public"}},
+            self._key(V1): {**SAMPLE_METADATA, "creativeWorkStatus": {"name": "Public"}},
         })
-        self._sync("v1", True)
-        self.assertEqual(self._indexed(), [self._key("v1")])
+        self._sync(V1, True)
+        self.assertEqual(self._indexed(), [self._key(V1)])
         self.assertEqual(self._deleted(), [])
 
     def test_resource_without_versions_is_removed_when_not_discoverable(self):
         self.mock_s3.get_object.side_effect = _s3_objects({
-            self._key("v1"): {**SAMPLE_METADATA, "creativeWorkStatus": {"name": "Private"}},
+            self._key(V1): {**SAMPLE_METADATA, "creativeWorkStatus": {"name": "Private"}},
         })
-        self._sync("v1", False)
+        self._sync(V1, False)
         self.assertEqual(self._indexed(), [])
-        self.assertEqual(self._deleted(), [self._key("v1")])
+        self.assertEqual(self._deleted(), [self._key(V1)])
 
     def test_new_visible_version_replaces_previous_version(self):
-        self._serve_versions(("v1", "Public"), ("v2", "Public"))
-        self._sync("v2", True)
-        self.assertEqual(self._indexed(), [self._key("v2")])
-        self.assertEqual(self._deleted(), [self._key("v1")])
+        self._serve_versions((V1, "Public"), (V2, "Public"))
+        self._sync(V2, True)
+        self.assertEqual(self._indexed(), [self._key(V2)])
+        self.assertEqual(self._deleted(), [self._key(V1)])
 
     @parametrize(
         "status",
@@ -232,49 +237,69 @@ class TestSyncResourceInCatalog(ParametrizedTestCase):
         ],
     )
     def test_visible_next_version_replaces_this_version(self, status):
-        self._serve_versions(("v1", "Public"), ("v2", "Public"), ("v3", status))
-        self._sync("v2", True)
-        self.assertEqual(self._indexed(), [self._key("v3")])
-        self.assertCountEqual(self._deleted(), [self._key("v1"), self._key("v2")])
+        self._serve_versions((V1, "Public"), (V2, "Public"), (V3, status))
+        self._sync(V2, True)
+        self.assertEqual(self._indexed(), [self._key(V3)])
+        self.assertCountEqual(self._deleted(), [self._key(V1), self._key(V2)])
 
     def test_private_next_version_leaves_this_version_in_catalog(self):
-        self._serve_versions(("v1", "Public"), ("v2", "Public"), ("v3", "Private"))
-        self._sync("v2", True)
-        self.assertEqual(self._indexed(), [self._key("v2")])
-        self.assertCountEqual(self._deleted(), [self._key("v1"), self._key("v3")])
+        self._serve_versions((V1, "Public"), (V2, "Public"), (V3, "Private"))
+        self._sync(V2, True)
+        self.assertEqual(self._indexed(), [self._key(V2)])
+        self.assertCountEqual(self._deleted(), [self._key(V1), self._key(V3)])
 
     def test_private_resource_restores_visible_previous_version(self):
-        self._serve_versions(("v1", "Public"), ("v2", "Private"))
-        self._sync("v2", False)
-        self.assertEqual(self._indexed(), [self._key("v1")])
-        self.assertEqual(self._deleted(), [self._key("v2")])
+        self._serve_versions((V1, "Public"), (V2, "Private"))
+        self._sync(V2, False)
+        self.assertEqual(self._indexed(), [self._key(V1)])
+        self.assertEqual(self._deleted(), [self._key(V2)])
 
     def test_private_resource_does_not_restore_private_previous_version(self):
-        self._serve_versions(("v1", "Private"), ("v2", "Private"))
-        self._sync("v2", False)
+        self._serve_versions((V1, "Private"), (V2, "Private"))
+        self._sync(V2, False)
         self.assertEqual(self._indexed(), [])
-        self.assertCountEqual(self._deleted(), [self._key("v1"), self._key("v2")])
+        self.assertCountEqual(self._deleted(), [self._key(V1), self._key(V2)])
 
     def test_replaced_private_resource_does_not_restore_previous_version(self):
         """The visible next version stays the only catalog entry, so the previous version is not restored."""
-        self._serve_versions(("v1", "Public"), ("v2", "Private"), ("v3", "Public"))
-        self._sync("v2", False)
-        self.assertEqual(self._indexed(), [self._key("v3")])
-        self.assertCountEqual(self._deleted(), [self._key("v1"), self._key("v2")])
+        self._serve_versions((V1, "Public"), (V2, "Private"), (V3, "Public"))
+        self._sync(V2, False)
+        self.assertEqual(self._indexed(), [self._key(V3)])
+        self.assertCountEqual(self._deleted(), [self._key(V1), self._key(V2)])
 
     def test_missing_version_metadata_is_ignored(self):
-        self._serve_versions(("v1", "Public"), ("v2", "Public"))
+        self._serve_versions((V1, "Public"), (V2, "Public"))
         served = self.mock_s3.get_object.side_effect
 
         def get_object(Bucket, Key):
-            if Key == self._key("v1"):
+            if Key == self._key(V1):
                 raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
             return served(Bucket=Bucket, Key=Key)
         self.mock_s3.get_object.side_effect = get_object
 
-        self._sync("v2", True)
-        self.assertEqual(self._indexed(), [self._key("v2")])
+        self._sync(V2, True)
+        self.assertEqual(self._indexed(), [self._key(V2)])
         self.assertEqual(self._deleted(), [])
+
+
+class TestResourceIdFromUrl(ParametrizedTestCase):
+
+    @parametrize(
+        "url,expected",
+        [
+            param(f"https://www.hydroshare.org/resource/{V1}/", V1, id="hydroshare_url"),
+            param(f"https://www.hydroshare.org/resource/{V1}", V1, id="hydroshare_url_no_trailing_slash"),
+            param(f"https://doi.org/10.4211/hs.{V1}", V1, id="doi_url"),
+            param(f"https://www.hydroshare.org/resource/{V1}/?foo=bar", V1, id="hydroshare_url_with_query"),
+            param(f"https://www.hydroshare.org/resource/{V1[:10]}/", None, id="short_id_rejected"),
+            param(f"https://www.hydroshare.org/resource/{V1.upper()}/", None, id="uppercase_id_rejected"),
+            param(f"https://doi.org/10.1234/hs.{V1}", None, id="other_doi_prefix_rejected"),
+            param("https://www.hydroshare.org/community/", None, id="non_resource_url"),
+            param(None, None, id="none"),
+        ],
+    )
+    def test_resource_id_from_url(self, url, expected):
+        self.assertEqual(_resource_id_from_url(url), expected)
 
 
 class TestDeleteFileFromCatalog(TestCase):
