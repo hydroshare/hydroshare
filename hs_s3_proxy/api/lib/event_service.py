@@ -1,10 +1,12 @@
-import ast
 import asyncio
-import json
 import logging
 import os
+from collections.abc import Awaitable
 
 import httpx
+from fastapi import Request
+
+from api.lib.s3_auth import RESOURCE_ID_RE
 
 logger = logging.getLogger("hs_s3_proxy")
 
@@ -39,48 +41,6 @@ async def close_event_service_clients() -> None:
     await DOWNLOAD_EVENT_CLIENT.aclose()
 
 
-def _build_bucket_zone_map() -> dict[str, str]:
-    raw = os.environ.get("S3_ZONE_CONFIG", "")
-    if not raw:
-        return {}
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError:
-        try:
-            parsed = ast.literal_eval(raw)
-        except Exception:
-            return {}
-    mapping: dict[str, str] = {}
-    for zone, config in parsed.items():
-        if not isinstance(config, dict):
-            continue
-        bucket_name = config.get("bucket_name")
-        for b in ([bucket_name] if isinstance(bucket_name, str) else (config.get("buckets") or [])):
-            if b:
-                mapping[b] = zone
-    return mapping
-
-
-_BUCKET_ZONE_MAP: dict[str, str] = _build_bucket_zone_map()
-
-
-def zone_for_bucket(bucket: str) -> str:
-    zone = (_BUCKET_ZONE_MAP.get(bucket) or "").strip()
-    if zone:
-        return zone
-
-    # Re-read configuration in case S3_ZONE_CONFIG was injected after import.
-    refreshed_map = _build_bucket_zone_map()
-    if refreshed_map != _BUCKET_ZONE_MAP:
-        _BUCKET_ZONE_MAP.clear()
-        _BUCKET_ZONE_MAP.update(refreshed_map)
-
-    zone = (_BUCKET_ZONE_MAP.get(bucket) or "").strip()
-    if zone:
-        return zone
-    return ""
-
-
 async def post_s3_event(
     action: str,
     bucket: str,
@@ -88,8 +48,8 @@ async def post_s3_event(
     username: str,
     user_id: int,
     file_size: int = 0,
-    zone: str = "",
     *,
+    zone: str,
     limiter: MutationEventLimiter,
 ) -> bool:
     """Notify hs-s3-auth of a completed S3 operation.
@@ -105,7 +65,7 @@ async def post_s3_event(
         "username": username,
         "user_id": user_id,
         "file_size": file_size,
-        "zone": (zone or "").strip() or zone_for_bucket(bucket),
+        "zone": (zone or "").strip(),
     }
 
     if not payload["zone"]:
@@ -140,7 +100,7 @@ async def post_s3_event(
 async def post_s3_download_event(
     bucket: str, object_path: str, username: str, user_id: int, zone: str,
 ) -> None:
-    """Notify the auth service after the proxy sends the file response."""
+    """Notify the auth service of a successful backend content response."""
     try:
         async with asyncio.timeout(DOWNLOAD_EVENT_DEADLINE):
             response = await DOWNLOAD_EVENT_CLIENT.post(
@@ -161,9 +121,74 @@ async def post_s3_download_event(
             "S3 download tracking request failed for %s/%s (%s)",
             bucket, object_path, type(exc).__name__,
         )
+    except Exception:
+        logger.exception("Unexpected error tracking S3 download for %s/%s", bucket, object_path)
     else:
         if response.status_code != 204:
             logger.warning(
                 "S3 download tracking returned HTTP %s for %s/%s",
                 response.status_code, bucket, object_path,
             )
+
+
+async def notify_s3_operation(
+    action: str,
+    status_code: int,
+    bucket: str,
+    object_path: str,
+    prefixes: list[str] | None,
+    username: str,
+    user_id: int,
+    zone: str,
+    request: Request,
+) -> None:
+    notifications: list[Awaitable[object]] = []
+    if action == "s3:GetObject" and status_code in (200, 206):
+        content_path = object_path.split("/data/contents/", 1)
+        if len(content_path) == 2 and RESOURCE_ID_RE.fullmatch(content_path[0]) and content_path[1]:
+            notifications.append(
+                post_s3_download_event(
+                    bucket=bucket, object_path=object_path, username=username, user_id=user_id, zone=zone,
+                )
+            )
+    elif status_code not in (200, 204):
+        return
+    elif action in ("s3:PutObject", "s3:CompleteMultipartUpload"):
+        raw_size = request.headers.get("x-amz-decoded-content-length") or request.headers.get("content-length") or "0"
+        try:
+            file_size = int(raw_size)
+        except (ValueError, TypeError):
+            file_size = 0
+        notifications.append(
+            post_s3_event(
+                action=action, bucket=bucket, object_path=object_path,
+                username=username, user_id=user_id, file_size=file_size, zone=zone,
+                limiter=request.app.state.mutation_event_limiter,
+            )
+        )
+    elif action in ("s3:DeleteObject", "s3:DeleteObjects"):
+        limiter = request.app.state.mutation_event_limiter
+
+        if action == "s3:DeleteObjects":
+            request_slots = asyncio.Semaphore(2)
+
+            async def post_bulk_delete(event_path: str) -> None:
+                async with request_slots:
+                    async with limiter.bulk:
+                        await post_s3_event(
+                            action=action, bucket=bucket, object_path=event_path,
+                            username=username, user_id=user_id, zone=zone, limiter=limiter,
+                        )
+
+            notifications.extend(post_bulk_delete(path) for path in (prefixes or [object_path]))
+        else:
+            notifications.append(
+                post_s3_event(
+                    action=action, bucket=bucket, object_path=object_path,
+                    username=username, user_id=user_id, zone=zone, limiter=limiter,
+                )
+            )
+
+    await asyncio.gather(*notifications)
+    if notifications and action in ("s3:DeleteObject", "s3:DeleteObjects"):
+        logger.info("Successfully proxied %s for user %s on %s/%s", action, username, bucket, object_path)
