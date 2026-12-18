@@ -2392,12 +2392,13 @@ class AbstractResource(ResourcePermissionsMixin, ResourceS3Mixin):
 
     def write_system_metadata_json_file(self):
         """Write system metadata JSON file to resource .hsmetadata directory in S3"""
+        self.refresh_from_db(fields=['cached_metadata'])
         published_date = self.metadata.dates.filter(type='published').first()
         json_dict = {
             "resource_id": self.short_id,
             "doi": self.doi,
             "dateCreated": self.created.isoformat(),
-            "dateModified": self.updated.isoformat(),
+            "dateModified": self.last_updated.isoformat(),
             "datePublished": published_date.start_date.isoformat() if published_date else None,
             "status": {
                 "public": self.raccess.public,
