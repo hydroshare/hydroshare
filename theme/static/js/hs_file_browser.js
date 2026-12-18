@@ -1595,23 +1595,17 @@ function startDownload(zipFiles) {
             }
 
             if (zipFiles || isFolder) {
-                $.ajax({
-                    type: "GET",
-                    url: url,
-                    success: function (task) {
-                        notificationsApp.registerTask(task);
-                        notificationsApp.show();
-                    },
-                    error: function (xhr, errmsg, err) {
-                        display_error_message('Failed to zip files', xhr.responseText);
-                    }
+                requestDownloadTask(url).done(function (task) {
+                    notificationsApp.registerTask(task);
+                    notificationsApp.show();
+                }).fail(function (xhr) {
+                    showDownloadError('Failed to zip files', xhr);
                 });
             }
             else {
-                let frameID = "download-frame-" + i;
-                console.log(url);
-                $("body").append("<iframe class='temp-download-frame' id='"
-                    + frameID + "' style='display:none;' src='" + url + "'></iframe>");
+                startFileDownload(url).fail(function (xhr) {
+                    showDownloadError("Failed to download file", xhr);
+                });
             }
         }
     }
@@ -1880,12 +1874,11 @@ $(document).ready(function () {
         btnDownloadAll.toggleClass("disabled", true);
         const bagUrl = event.currentTarget.dataset ? event.currentTarget.dataset.bagUrl : null;
 
-        $.ajax({
-            type: "GET",
-            url: bagUrl,
-        }).done(function (task) {
+        requestDownloadTask(bagUrl).done(function (task) {
             notificationsApp.registerTask(task);
             notificationsApp.show();
+        }).fail(function (xhr) {
+            showDownloadError("Failed to download resource", xhr);
         }).always((event) => {
             const btnDownloadAll = $("#btn-download-all");
             btnDownloadAll.toggleClass("disabled", false);

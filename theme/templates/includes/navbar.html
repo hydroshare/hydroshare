@@ -241,11 +241,14 @@
 
                                                             <small v-if="canNotifyDownload(task)">
                                                                 Your download will start in a few seconds. If it does not start click <a
-                                                                    :href="task.payload">here</a>
+                                                                    :href="task.payload" v-on:click.prevent="downloadFile(task.payload, task)">here</a>
                                                                 to download your files directly.
                                                             </small>
                                                             <small v-else>${taskMessages[task.name].status[task.status]}.
-                                                                <span v-if="task.payload && (task.status === 'delivered' || task.status === 'completed')">
+                                                                <span v-if="task.payload && task.status === 'delivered' && (task.name === 'bag download' || task.name === 'zip download')">
+                                                                Click <a :href="task.payload" v-on:click.prevent="downloadFile(task.payload, task)">here</a> to download your files again.
+                                                                </span>
+                                                                <span v-else-if="task.payload && (task.status === 'delivered' || task.status === 'completed')">
                                                                 Click <a :href="task.payload">here</a> to refresh user interface.
                                                                 </span>
                                                                 <span v-else-if="task.payload.includes('FileOverrideException') && task.status === 'failed'">
@@ -756,12 +759,13 @@
                     }
                 });
             },
-            downloadFile: function (url, taskId) {
-                // Remove previous temporary download frames
-                $(".temp-download-frame").remove();
-
-                $("body").append("<iframe class='temp-download-frame' id='task-"
-                    + taskId + "' style='display:none;' src='" + url + "'></iframe>");
+            downloadFile: function (url, task) {
+                let vue = this;
+                startFileDownload(url).done(function () {
+                    vue.deliverTask(task);
+                }).fail(function (xhr) {
+                    showDownloadError("Failed to download file", xhr);
+                });
             },
             processTask: function (task) {
                 let vue = this;
@@ -770,16 +774,14 @@
                         // Check if bag creation is finished
                         if (task.status === "completed" && task.payload) {
                             const bagUrl = task.payload;
-                            vue.downloadFile(bagUrl, task.id);
-                            vue.deliverTask(task);
+                            vue.downloadFile(bagUrl, task);
                         }
                         break;
                     case "zip download":
                         // Check if zip creation is finished
                         if (task.status === "completed" && task.payload) {
                             const zipUrl = task.payload;
-                            vue.downloadFile(zipUrl, task.id);
-                            vue.deliverTask(task);
+                            vue.downloadFile(zipUrl, task);
                         }
                         break;
                     case "resource copy":
