@@ -301,6 +301,7 @@ class TestSearchQuery(ParametrizedTestCase):
             param("lastModified", "desc", {"dateModified": -1}, id="last_modified_desc"),
             param("creatorName", "asc", {"first_creator.name": 1}, id="creator_name_asc"),
             param("viewCount", "desc", {"viewCount": -1}, id="view_count_desc"),
+            param("datePublished", "desc", {"datePublished": -1}, id="date_published_desc"),
         ],
     )
     def test_stages_respects_sort_(self, sort_by, order, expected_sort):
