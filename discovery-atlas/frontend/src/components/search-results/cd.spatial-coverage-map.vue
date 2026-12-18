@@ -117,9 +117,10 @@ class CdSpatialCoverageMap extends Vue {
         L.DomEvent.on(recenterButton, "click", (e) => {
           e.stopPropagation();
           try {
+            const type = this.feature["@type"] ?? this.feature.type;
             this.coverageMap.fitBounds(this.leafletMarkers.getBounds(), {
               maxZoom:
-                this.feature["type"] === "GeoCoordinates"
+                type === "GeoCoordinates"
                   ? coverageMapPointMaxZoom
                   : coverageMapBoxMaxZoom,
             });
@@ -150,10 +151,11 @@ class CdSpatialCoverageMap extends Vue {
   drawInitialShape() {
     // Center the map
     this.leafletMarkers.clearLayers();
-    if (this.feature["type"] === "GeoCoordinates") {
+    const type = this.feature["@type"] ?? this.feature.type;
+    if (type === "GeoCoordinates") {
       const point = new L.LatLng(this.feature.latitude, this.feature.longitude);
       this.drawMarker(L.latLng(point));
-    } else if (this.feature["type"] === "GeoShape") {
+    } else if (type === "GeoShape") {
       const extents = this.feature.box
         .trim()
         .split(" ")
