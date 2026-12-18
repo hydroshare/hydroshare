@@ -1,6 +1,10 @@
 
 from unittest import TestCase
 
+from django.http import HttpResponse
+from django.test import RequestFactory, SimpleTestCase, override_settings
+
+from hs_core.middleware import RobotsIndexMiddleware
 from hs_core.robots import RobotFilter
 
 
@@ -45,3 +49,43 @@ class TestRobots(TestCase):
             request.headers = {'user-agent': agent}
             self.robot.process_request(request)
             self.assertTrue(request.is_human == is_human)
+
+
+class TestRobotsIndexMiddleware(SimpleTestCase):
+
+    @override_settings(ROBOTS_INDEX_HTML=False)
+    def test_adds_noindex_to_html_pages(self):
+        request = RequestFactory().get("/resource/example/")
+        response = HttpResponse()
+        middleware = RobotsIndexMiddleware(lambda request: response)
+
+        result = middleware.process_response(request, response)
+
+        self.assertEqual(result["X-Robots-Tag"], "noindex")
+
+    @override_settings(ROBOTS_INDEX_HTML=False)
+    def test_leaves_api_and_non_html_responses_unchanged(self):
+        middleware = RobotsIndexMiddleware(lambda request: HttpResponse())
+        cases = [
+            ("/hsapi/resource/", "text/html"),
+            ("/hsapi2/resource/", "text/html"),
+            ("/django_s3/rest_download/file/", "text/html"),
+            ("/resource/example/download/", "application/zip"),
+        ]
+
+        for path, content_type in cases:
+            with self.subTest(path=path):
+                request = RequestFactory().get(path)
+                response = HttpResponse(content_type=content_type)
+                result = middleware.process_response(request, response)
+                self.assertNotIn("X-Robots-Tag", result)
+
+    @override_settings(ROBOTS_INDEX_HTML=True)
+    def test_does_not_add_noindex_when_indexing_is_enabled(self):
+        request = RequestFactory().get("/resource/example/")
+        response = HttpResponse()
+        middleware = RobotsIndexMiddleware(lambda request: response)
+
+        result = middleware.process_response(request, response)
+
+        self.assertNotIn("X-Robots-Tag", result)

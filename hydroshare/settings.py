@@ -190,6 +190,12 @@ AUTHENTICATION_BACKENDS = [
     "theme.backends.CaseInsensitiveMezzanineBackend",
 ]
 
+# Whether crawling is allowed. When True, /robots.txt allows crawlers (except known bulk crawlers
+# from downloads and the API) and /llms.txt is served. When False, /robots.txt disallows everything
+# and /llms.txt returns 404. Set to True in local_settings for deployments that should be indexed
+# and used by agents (e.g. production).
+ALLOW_WEB_CRAWLING = False
+
 # Wether to enable OIDC auth via mozilla_django_oidc
 # Default false to enable local development
 # Set to true in local_settings if desired for specific deployment
@@ -613,6 +619,23 @@ TEMPLATES = [
 # VARY on cookie is not adequate for our use case
 # https://docs.djangoproject.com/en/4.2/topics/http/decorators/#django.views.decorators.vary.vary_on_cookie
 # alternatively, we could choose to implement cache at the view level -- this would likely be the best approach
+
+
+def robots_index_enabled(value):
+    if value is None:
+        return False
+    return value.lower() in {"1", "true", "yes", "on"}
+
+
+ROBOTS_INDEX_HTML = robots_index_enabled(os.environ.get("ROBOTS_INDEX_HTML"))
+ROBOTS_USE_SITEMAP = ROBOTS_INDEX_HTML
+
+# API and admin paths excluded from robots noindex header
+# Can be overridden via ROBOTS_EXCLUDED_PATHS env var (comma-separated)
+ROBOTS_EXCLUDED_PATHS = tuple(
+    os.environ.get("ROBOTS_EXCLUDED_PATHS", "/hsapi/,/hsapi2/,/django_s3/").split(",")
+)
+
 MIDDLEWARE = (
     # "mezzanine.core.middleware.UpdateCacheMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -634,6 +657,7 @@ MIDDLEWARE = (
     # "mezzanine.core.middleware.FetchFromCacheMiddleware",
     "hs_core.robots.RobotFilter",
     "hs_tracking.middleware.Tracking",
+    "hs_core.middleware.RobotsIndexMiddleware",
     "hs_core.middleware.HSClientMiddleware",
 )
 
@@ -860,6 +884,9 @@ TRACKING_PROFILE_FIELDS = [
     "country",
 ]
 TRACKING_USER_FIELDS = ["username", "email", "first_name", "last_name"]
+# When True, visits and downloads from requests classified as non-human (bots, or no
+# User-Agent) are not recorded. Defaults to False so all activity is recorded.
+TRACKING_FILTER_NON_HUMAN = os.environ.get("TRACKING_FILTER_NON_HUMAN", "false").lower() in ("1", "true", "yes")
 
 
 # Content Security Policy
@@ -1006,6 +1033,11 @@ BULK_UPDATE_CREATE_BATCH_SIZE = 1000
 ACCESS_CONTROL_CHANGE_ENDPOINT = None
 PUBLISHER_USER_NAME = "published"
 DEFAULT_QUOTA_VALUE = 20
+
+# Lifetime in seconds of presigned S3 URLs minted for immediate redirects from download()
+DOWNLOAD_PRESIGNED_URL_EXPIRY_SECONDS = 30
+# Lifetime in seconds of presigned S3 URLs returned as payloads of zip/bag background tasks
+TASK_PRESIGNED_URL_EXPIRY_SECONDS = 600
 DEFAULT_QUOTA_UNIT = "GB"
 
 BROKER_URL = 'redis://redis:6379/0'

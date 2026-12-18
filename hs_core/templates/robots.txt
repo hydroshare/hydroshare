@@ -1,0 +1,18 @@
+{% autoescape off %}{% if not allow_crawling %}User-agent: *
+Disallow: /
+Crawl-delay: {{ crawl_delay }}
+{% else %}# Guidance for AI agents and other automated clients: {{ llms_url }}
+
+User-agent: *
+Allow: /search/
+{% for path in default_disallowed %}Disallow: {{ path }}
+{% endfor %}Crawl-delay: {{ crawl_delay }}
+
+{% for agent in bulk_crawlers %}User-agent: {{ agent }}
+{% endfor %}Allow: /search/
+{% for path in bulk_crawler_disallowed %}Disallow: {{ path }}
+{% endfor %}Crawl-delay: {{ crawl_delay }}
+
+Host: {{ site_domain }}
+Sitemap: {{ sitemap_url }}
+{% endif %}{% endautoescape %}
