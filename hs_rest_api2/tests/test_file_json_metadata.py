@@ -1,6 +1,7 @@
 import os
 import json
 import tempfile
+from unittest.mock import patch
 
 from django.urls import reverse
 from hsmodels.schemas.resource import ResourceMetadataIn
@@ -113,8 +114,10 @@ class TestFileBasedJSON(HSRESTTestCase, ParametrizedTestCase):
         prepare_resource(self, "resource")
         self._test_metadata_update_retrieve("hsapi2:resource_metadata_json", ResourceMetadataIn, "resource.json")
 
-    def test_reference_timeseries_metadata_update_retrieve(self):
+    @patch("hs_file_types.models.reftimeseries.urlopen", return_value=None)
+    def test_reference_timeseries_metadata_update_retrieve(self, mock_urlopen):
         prepare_resource(self, "reference_timeseries")
+        mock_urlopen.assert_called()
         self._test_metadata_update_retrieve("hsapi2:referenced_time_series_metadata_json",
                                             ReferencedTimeSeriesMetadataIn, "referencedtimeseries.refts.json",
                                             "msf_version.refts.json")
@@ -181,8 +184,10 @@ class TestFileBasedJSON(HSRESTTestCase, ParametrizedTestCase):
         prepare_resource(self, "resource")
         self._test_metadata_update_unknown_field("hsapi2:resource_metadata_json")
 
-    def test_reference_timerseries_metadata_update_unknown_field(self):
+    @patch("hs_file_types.models.reftimeseries.urlopen", return_value=None)
+    def test_reference_timerseries_metadata_update_unknown_field(self, mock_urlopen):
         prepare_resource(self, "reference_timeseries")
+        mock_urlopen.assert_called()
         self._test_metadata_update_unknown_field("hsapi2:referenced_time_series_metadata_json",
                                                  "msf_version.refts.json")
 
@@ -233,8 +238,10 @@ class TestFileBasedJSON(HSRESTTestCase, ParametrizedTestCase):
                                    content_type='application/json')
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
-    def test_aggregation_metadata_update_published(self):
+    @patch("hs_file_types.models.reftimeseries.urlopen", return_value=None)
+    def test_aggregation_metadata_update_published(self, mock_urlopen):
         prepare_resource(self, "reference_timeseries")
+        mock_urlopen.assert_called()
         self.res.raccess.published = True
         self.res.raccess.save()
         with open(os.path.join(self.base_dir, "referencedtimeseries.refts.json"), "r") as f:

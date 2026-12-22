@@ -2,6 +2,7 @@
 import os
 import tempfile
 from unittest import TestCase
+from unittest.mock import patch
 
 from django.contrib.auth.models import Group
 from rdflib import Graph, URIRef
@@ -259,14 +260,18 @@ class TestIngestMetadata(MockS3TestCaseMixin, TestCase):
                           self.res.get_logical_files(GeoRasterLogicalFile.type_name())[0].metadata.get_xml(),
                           "geographic_raster_folder/logan_meta.xml")
 
-    def test_reftimeseries_ingestion_at_root(self):
+    @patch("hs_file_types.models.reftimeseries.urlopen", return_value=None)
+    def test_reftimeseries_ingestion_at_root(self, mock_urlopen):
         prepare_resource(self, "reference_timeseries")
+        mock_urlopen.assert_called()
         compare_metadatas(self, self.res.short_id,
                           self.res.get_logical_files(RefTimeseriesLogicalFile.type_name())[0].metadata.get_xml(),
                           "reference_timeseries/msf_version.refts_meta.xml")
 
-    def test_reftimeseries_ingestion_at_folder(self):
+    @patch("hs_file_types.models.reftimeseries.urlopen", return_value=None)
+    def test_reftimeseries_ingestion_at_folder(self, mock_urlopen):
         prepare_resource(self, "reference_timeseries_folder", upload_to="reference_timeseries_folder")
+        mock_urlopen.assert_called()
         compare_metadatas(self, self.res.short_id,
                           self.res.get_logical_files(RefTimeseriesLogicalFile.type_name())[0].metadata.get_xml(),
                           "reference_timeseries_folder/msf_version.refts_meta.xml")
