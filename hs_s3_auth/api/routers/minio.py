@@ -27,7 +27,7 @@ from api.database import (
     user_has_view_access,
     quota_is_exceeded
 )
-from api.sigv4 import verify_signature_v4
+from api.sigv4 import verify_signature_v4, verify_streaming_signature
 
 
 router = APIRouter()
@@ -409,10 +409,17 @@ class SignatureVerifyRequest(BaseModel):
     query_params: dict
     payload_hash: str
     auth_info: dict
+    streaming: Optional[dict] = None
 
 
 @router.post("/verify-signature/")
 async def verify_signature(request: SignatureVerifyRequest):
+    supported_streams = {
+        "STREAMING-AWS4-HMAC-SHA256-PAYLOAD",
+        "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER",
+    }
+    if request.payload_hash in supported_streams and request.streaming is None:
+        return {"allow": False, "reason": "invalid_signature"}
     access_key = request.auth_info.get("access_key")
     if not access_key:
         return {"allow": False, "reason": "missing_access_key"}
@@ -435,6 +442,13 @@ async def verify_signature(request: SignatureVerifyRequest):
             auth_info=request.auth_info,
         )
         if valid:
+            if request.streaming is not None:
+                if request.payload_hash not in supported_streams or not verify_streaming_signature(
+                    request.headers, request.query_params, token_key, request.auth_info,
+                    request.streaming, request.payload_hash.endswith("-TRAILER"),
+                ):
+                    continue
+                return {"allow": True, "user_id": int(user_id), "streaming_verified": True}
             return {"allow": True, "user_id": int(user_id)}
 
     logger.warning(f"Invalid signature for access_key: {access_key}")

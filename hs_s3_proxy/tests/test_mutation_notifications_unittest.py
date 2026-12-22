@@ -150,6 +150,18 @@ class MutationNotificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("Event service returned 503" in entry and "/bad" in entry for entry in logs.output))
         self.assertTrue(any("Event service timeout posting" in entry and "/slow" in entry for entry in logs.output))
 
+    async def test_failed_storage_mutations_do_not_send_notifications(self):
+        with patch("api.routes.external.s3_proxy.proxy_request", return_value=Response(status_code=503)):
+            for method, path, body in (
+                ("PUT", "/resource/upload", b"data"),
+                ("DELETE", "/resource/single-delete", b""),
+                ("POST", "/resource?delete", b"<Delete><Object><Key>bulk</Key></Object></Delete>"),
+            ):
+                with self.subTest(method=method):
+                    response = await self.client.request(method, path, content=body)
+                    self.assertEqual(response.status_code, 503)
+        self.assertEqual(self.received, [])
+
     async def test_cancellation_releases_slots_with_one_connection(self):
         app.state.mutation_event_limiter = MutationEventLimiter(1)
         bulk = asyncio.create_task(self.delete_objects(["bulk-0", "bulk-1"]))

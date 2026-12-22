@@ -409,7 +409,7 @@ interface SortOption {
 }
 
 const sortOptions: SortOption[] = [
-  { key: "relevance", title: "Relevance", order: "asc" },
+  { key: "relevance", title: "Relevance", order: "desc" },
   { key: "viewCount", title: "Most Viewed", order: "desc" },
   { key: "name", title: "Title", order: "asc" },
   { key: "creatorName", title: "First Author", order: "asc" },

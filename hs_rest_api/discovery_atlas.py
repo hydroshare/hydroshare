@@ -373,6 +373,8 @@ class SearchQuery(BaseModel):
             search_stage["$search"]['sort'] = {"first_creator.name": order}
         elif self.sortBy == "viewCount":
             search_stage["$search"]['sort'] = {"viewCount": order}
+        elif self.sortBy == "datePublished":
+            search_stage["$search"]['sort'] = {"datePublished": order}
         # If no sort is provided, default to sort by dateModified descending.
         elif self.sortBy is None:
             search_stage["$search"]['sort'] = {"dateModified": -1}

@@ -2,7 +2,7 @@ import datetime
 import functools
 import json
 import logging
-from urllib.parse import urlparse
+import re
 
 import boto3
 from botocore.exceptions import ClientError
@@ -85,11 +85,20 @@ def datetime_parser(dct, object_key=None):
     return dct
 
 
+_RESOURCE_URL_ID_RE = re.compile(r'/resource/([0-9a-f]{32})\b')
+_DOI_URL_ID_RE = re.compile(r'doi\.org/10\.4211/hs\.([0-9a-f]{32})\b')
+
+
 def _resource_id_from_url(url):
-    """Return the resource id from a HydroShare resource URL such as https://host/resource/<id>/."""
-    parts = [part for part in urlparse(str(url or "")).path.split('/') if part]
-    if len(parts) >= 2 and parts[-2] == 'resource':
-        return parts[-1]
+    """Return the resource id from a HydroShare resource URL or HydroShare DOI URL.
+
+    Accepts https://host/resource/<id>/ and https://doi.org/10.4211/hs.<id>.
+    """
+    value = str(url or "")
+    for pattern in (_RESOURCE_URL_ID_RE, _DOI_URL_ID_RE):
+        match = pattern.search(value)
+        if match:
+            return match.group(1)
     return None
 
 
