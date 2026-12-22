@@ -51,6 +51,30 @@ def _copy_source_path(copy_source):
     return None
 
 
+def _decode_list_objects_v2(parsed, context, **kwargs):
+    """Decode URL-encoded fields in ListObjectsV2 responses.
+
+    When botocore automatically sets EncodingType=url, it only decodes the response if the backend echoes
+    EncodingType=url. GCS's S3-compatible API can return URL-encoded keys without echoing this field,
+    leaving object keys and prefixes encoded. This handler compensates by decoding the affected response
+    fields.
+    """
+    if not context.get("encoding_type_auto_set"):
+        return
+    if parsed.get("EncodingType") == "url":
+        return  # backend echoed it, so botocore already decoded
+    for entry in parsed.get("Contents", ()):
+        if "Key" in entry:
+            entry["Key"] = unquote_plus(entry["Key"])
+    for entry in parsed.get("CommonPrefixes", ()):
+        if "Prefix" in entry:
+            entry["Prefix"] = unquote_plus(entry["Prefix"])
+    # ContinuationToken/NextContinuationToken are opaque, so not decoded
+    for field in ("Prefix", "Delimiter", "StartAfter"):
+        if parsed.get(field):
+            parsed[field] = unquote_plus(parsed[field])
+
+
 @deconstructible
 class S3File(s3.S3File):
     """
@@ -264,22 +288,6 @@ class S3Storage(s3.S3Storage):
                 copy_source=context.get("_hs_copy_source"),
             )
 
-        def decode_list_objects(parsed, context, **kwargs):
-            """Decode ListObjects (v1) keys that botocore leaves form-encoded."""
-            if not context.get("encoding_type_auto_set"):
-                return
-            if parsed.get("EncodingType") == "url":
-                return  # backend echoed it, so botocore already decoded
-            for entry in parsed.get("Contents", ()):
-                if "Key" in entry:
-                    entry["Key"] = unquote_plus(entry["Key"])
-            for entry in parsed.get("CommonPrefixes", ()):
-                if "Prefix" in entry:
-                    entry["Prefix"] = unquote_plus(entry["Prefix"])
-            for field in ("Prefix", "Delimiter", "Marker", "NextMarker"):
-                if parsed.get(field):
-                    parsed[field] = unquote_plus(parsed[field])
-
         events.register("before-parameter-build.s3.PutObject", before_parameter_build)
         events.register("before-parameter-build.s3.DeleteObject", before_parameter_build)
         events.register("before-parameter-build.s3.CompleteMultipartUpload", before_parameter_build)
@@ -290,7 +298,7 @@ class S3Storage(s3.S3Storage):
         events.register("after-call.s3.DeleteObject", after_call)
         events.register("after-call.s3.CompleteMultipartUpload", after_call)
         events.register("after-call.s3.CopyObject", after_call)
-        events.register("after-call.s3.ListObjects", decode_list_objects)
+        events.register("after-call.s3.ListObjectsV2", _decode_list_objects_v2)
 
     def _dispatch_s3_mutation_hook(self, action, bucket, object_path, zone, file_size=0, copy_source=None):
         username = setting("S3_AUTH_EVENT_USERNAME", "cuahsi")
@@ -344,6 +352,24 @@ class S3Storage(s3.S3Storage):
         Get a bucket by name.
         """
         return self.connection(zone).Bucket(name)
+
+    def list_object_pages(self, bucket, zone, prefix="", delimiter=None):
+        """Yield the ListObjectsV2 response pages for prefix in bucket.
+
+        Use this (or iter_objects) for all listing instead of boto3's resource collection
+        bucket.objects.filter(), which still calls the legacy ListObjects (v1) API. AWS recommends
+        ListObjectsV2 for new code and keeps v1 only for backward compatibility.
+        """
+        params = {"Bucket": bucket, "Prefix": prefix}
+        if delimiter:
+            params["Delimiter"] = delimiter
+        paginator = self.connection(zone).meta.client.get_paginator("list_objects_v2")
+        yield from paginator.paginate(**params)
+
+    def iter_objects(self, bucket, zone, prefix=""):
+        """Yield the ListObjectsV2 entries (dicts with Key, Size, ETag, ...) of every object under prefix."""
+        for page in self.list_object_pages(bucket, zone, prefix):
+            yield from page.get("Contents", ())
 
     def _normalize_name(self, name):
         """
@@ -418,8 +444,8 @@ class S3Storage(s3.S3Storage):
         bucket_name = get_zone_config(zone).bucket_name
         prefix = f"{resource_id}/"
         bucket_obj = self.bucket(bucket_name, zone)
-        for file_object in bucket_obj.objects.filter(Prefix=prefix):
-            file_object.delete()
+        for entry in self.iter_objects(bucket_name, zone, prefix):
+            bucket_obj.Object(entry["Key"]).delete()
 
     def exists(self, name):
         bucket, zone = bucket_and_zone(name)
@@ -464,9 +490,7 @@ class S3Storage(s3.S3Storage):
         if path and not path.endswith("/"):
             path += "/"
 
-        paginator = self.connection(zone).meta.client.get_paginator("list_objects")
-        pages = paginator.paginate(Bucket=bucket, Prefix=path, Delimiter="/")
-        for page in pages:
+        for page in self.list_object_pages(bucket, zone, prefix=path, delimiter="/"):
             if page.get("Contents"):
                 return False
             if page.get("CommonPrefixes"):
@@ -489,9 +513,7 @@ class S3Storage(s3.S3Storage):
         directories = []
         files = []
         file_sizes = []
-        paginator = self.connection(zone).meta.client.get_paginator("list_objects")
-        pages = paginator.paginate(Bucket=bucket, Delimiter="/", Prefix=path)
-        for page in pages:
+        for page in self.list_object_pages(bucket, zone, prefix=path, delimiter="/"):
             directories += [
                 posixpath.relpath(entry["Prefix"], path)
                 for entry in page.get("CommonPrefixes", ())
