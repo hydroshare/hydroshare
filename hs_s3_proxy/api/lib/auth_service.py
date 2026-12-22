@@ -72,6 +72,7 @@ def verify_signature_sync(
     query_params: dict,
     payload_hash: str,
     auth_info: dict,
+    streaming: Optional[dict] = None,
 ) -> dict:
     """Delegate SigV4 verification to micro-auth.
 
@@ -87,6 +88,8 @@ def verify_signature_sync(
         "payload_hash": payload_hash,
         "auth_info": auth_info,
     }
+    if streaming is not None:
+        payload["streaming"] = streaming
 
     try:
         with httpx.Client(timeout=AUTH_SERVICE_TIMEOUT) as client:
@@ -103,39 +106,4 @@ def verify_signature_sync(
         return {"allow": False, "reason": "auth_service_error"}
     except Exception as e:
         logger.error(f"Unexpected error calling auth service: {e}", exc_info=True)
-        return {"allow": False, "reason": "auth_service_error"}
-
-
-def verify_csrf_sync(session_id: str, csrf_token: str, request_method: str, request_headers: dict) -> dict:
-    """Resolve a Django session to a user via hs-s3-auth.
-
-    Sends ``session_id`` (the ``sessionid`` cookie value) and optionally the
-    ``csrf_token`` (the ``csrftoken`` cookie value) to the auth service.
-
-    Returns {"allow": True, "user_id": int, "username": str} on success,
-    or {"allow": False, "reason": str} on failure.
-    """
-    url = f"{AUTH_SERVICE_URL}/minio/verify-csrf/"
-    payload = {
-        "session_id": session_id,
-        "csrf_token": csrf_token,
-        "request_method": request_method,
-        "request_headers": request_headers,
-    }
-
-    try:
-        with httpx.Client(timeout=AUTH_SERVICE_TIMEOUT) as client:
-            response = client.post(url, json=payload)
-        if response.status_code != 200:
-            logger.error(f"Auth service returned {response.status_code} for CSRF verification: {response.text}")
-            return {"allow": False, "reason": "auth_service_error"}
-        return response.json()
-    except httpx.TimeoutException:
-        logger.error("Auth service timeout during CSRF token verification")
-        return {"allow": False, "reason": "auth_service_error"}
-    except httpx.RequestError as e:
-        logger.error(f"Auth service request error during CSRF verification: {e}")
-        return {"allow": False, "reason": "auth_service_error"}
-    except Exception as e:
-        logger.error(f"Unexpected error during CSRF token verification: {e}", exc_info=True)
         return {"allow": False, "reason": "auth_service_error"}

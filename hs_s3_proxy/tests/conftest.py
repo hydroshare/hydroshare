@@ -149,10 +149,6 @@ def s3_client(proxy_endpoint, service_account):
         config=Config(
             signature_version="s3v4",
             s3={"addressing_style": "path"},
-            # Only attach checksums when the operation actually requires them
-            # (avoids SignatureDoesNotMatch on UploadPart against MinIO/GCS).
-            request_checksum_calculation="when_required",
-            response_checksum_validation="when_required",
         ),
     )
     return client

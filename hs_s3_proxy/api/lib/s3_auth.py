@@ -1,11 +1,13 @@
 import logging
+import re
 from typing import Optional, Tuple
 from urllib.parse import unquote
 
 logger = logging.getLogger("hs_s3_proxy")
+RESOURCE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
-def _get_query_param_case_insensitive(query_params: dict, key: str) -> Optional[str]:
+def get_query_param_case_insensitive(query_params: dict, key: str) -> Optional[str]:
     """Return query parameter value by key using case-insensitive key lookup."""
     key_lower = key.lower()
     for param_key, value in query_params.items():
@@ -60,10 +62,10 @@ def parse_presigned_auth_query(query_params: dict) -> Optional[dict]:
     if not query_params:
         return None
 
-    algorithm = _get_query_param_case_insensitive(query_params, 'X-Amz-Algorithm')
-    credential = _get_query_param_case_insensitive(query_params, 'X-Amz-Credential')
-    signed_headers = _get_query_param_case_insensitive(query_params, 'X-Amz-SignedHeaders')
-    signature = _get_query_param_case_insensitive(query_params, 'X-Amz-Signature')
+    algorithm = get_query_param_case_insensitive(query_params, 'X-Amz-Algorithm')
+    credential = get_query_param_case_insensitive(query_params, 'X-Amz-Credential')
+    signed_headers = get_query_param_case_insensitive(query_params, 'X-Amz-SignedHeaders')
+    signature = get_query_param_case_insensitive(query_params, 'X-Amz-Signature')
 
     if not all([algorithm, credential, signed_headers, signature]):
         return None

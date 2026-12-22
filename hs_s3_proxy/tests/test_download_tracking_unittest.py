@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 
 from api.lib.event_service import MutationEventLimiter
+from api.lib.s3_transport import forward_request
 from api.main import app
 
 
@@ -83,8 +84,8 @@ class DownloadTrackingTests(unittest.TestCase):
         self.event_post.assert_awaited_once()
         self.assertEqual(self.event_post.await_args.kwargs["json"]["action"], "s3:GetObject")
 
-    def test_tracking_waits_until_response_body_is_sent(self):
-        body_sent = False
+    def test_tracking_finishes_before_response_starts(self):
+        response_started = False
         response_state_at_post = []
 
         async def chunks():
@@ -93,15 +94,16 @@ class DownloadTrackingTests(unittest.TestCase):
 
         async def observe_response(scope, receive, send):
             async def observe_send(message):
-                nonlocal body_sent
+                nonlocal response_started
+                if message["type"] == "http.response.start":
+                    response_started = True
                 await send(message)
-                if message["type"] == "http.response.body" and not message.get("more_body"):
-                    body_sent = True
 
             await app(scope, receive, observe_send)
 
         async def post_event(*args, **kwargs):
-            response_state_at_post.append(body_sent)
+            await asyncio.sleep(0)
+            response_state_at_post.append(response_started)
             return httpx.Response(204)
 
         self.backend.return_value = StreamingResponse(chunks())
@@ -111,7 +113,7 @@ class DownloadTrackingTests(unittest.TestCase):
         response = client.get(f"/resource/{OBJECT_PATH}")
 
         self.assertEqual(response.content, b"file contents")
-        self.assertEqual(response_state_at_post, [True])
+        self.assertEqual(response_state_at_post, [False])
 
     def test_auth_failure_leaves_download_unchanged(self):
         self.event_post.return_value = httpx.Response(503)
@@ -122,6 +124,15 @@ class DownloadTrackingTests(unittest.TestCase):
         self.assertEqual(response.content, b"file contents")
         self.event_post.assert_awaited_once()
         self.assertTrue(any("S3 download tracking returned HTTP 503" in entry for entry in logs.output))
+
+    def test_unexpected_notification_error_leaves_download_unchanged(self):
+        self.event_post.side_effect = RuntimeError("event failed")
+        with self.assertLogs("hs_s3_proxy", level="ERROR") as logs:
+            response = self.client.get(f"/resource/{OBJECT_PATH}")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b"file contents")
+        self.assertTrue(any("Unexpected error tracking S3 download" in entry for entry in logs.output))
 
     def test_slow_auth_notification_is_cancelled(self):
         async def slow_post(*args, **kwargs):
@@ -185,6 +196,48 @@ class DownloadTrackingTests(unittest.TestCase):
             ["s3:PutObject", "s3:DeleteObject"],
         )
         self.event_post.assert_not_called()
+
+
+class DownloadCancellationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancelled_notification_closes_upstream_response(self):
+        started = asyncio.Event()
+
+        class UpstreamStream(httpx.AsyncByteStream):
+            closed = False
+
+            async def __aiter__(self):
+                yield b"file"
+
+            async def aclose(self):
+                self.closed = True
+
+        stream = UpstreamStream()
+        upstream = httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, stream=stream))
+        )
+        self.addAsyncCleanup(upstream.aclose)
+        proxied_response = await forward_request(upstream, "GET", "http://storage.test/file", {}, b"")
+
+        async def post_event(**kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        with patch("api.routes.external.verify_signature_sync", return_value={"allow": True, "user_id": 42}), \
+                patch("api.routes.external.check_s3_authorization", return_value=True), \
+                patch("api.routes.external.s3_proxy.proxy_request", return_value=proxied_response), \
+                patch("api.lib.event_service.post_s3_download_event", side_effect=post_event):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://proxy.test",
+                headers={"Authorization": AUTHORIZATION},
+            ) as client:
+                task = asyncio.create_task(client.get(f"/resource/{OBJECT_PATH}"))
+                await asyncio.wait_for(started.wait(), timeout=3)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+        self.assertTrue(stream.closed)
 
 
 if __name__ == "__main__":
