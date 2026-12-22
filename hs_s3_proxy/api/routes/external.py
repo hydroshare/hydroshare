@@ -78,9 +78,15 @@ def _verify_sigv4_request(method, path, headers, query_params, body, auth_info, 
             raise RuntimeError("Chunk decoder returned neither a body nor an error")
         trailer_signature = trailers.pop("x-amz-trailer-signature", None)
         has_trailer = payload_hash.endswith("-TRAILER")
-        if (has_trailer and (not trailers or not trailer_signature
-                             or not re.fullmatch(r"[0-9a-f]{64}", trailer_signature))
-                or not has_trailer and (trailers or trailer_signature)):
+        if has_trailer:
+            invalid_signed_trailer = (
+                not trailers
+                or not trailer_signature
+                or re.fullmatch(r"[0-9a-f]{64}", trailer_signature) is None
+            )
+        else:
+            invalid_signed_trailer = bool(trailers or trailer_signature)
+        if invalid_signed_trailer:
             return None, None, _invalid_stream("Invalid signed trailer")
         streaming = {"chunks": chunks, "trailers": trailers, "trailer_signature": trailer_signature}
     elif payload_hash.startswith("STREAMING-") and payload_hash != "STREAMING-UNSIGNED-PAYLOAD-TRAILER":
@@ -95,6 +101,14 @@ def _verify_sigv4_request(method, path, headers, query_params, body, auth_info, 
         auth_info=auth_info,
         **verification_args,
     )
+    if result.get("allow") and streaming is not None and result.get("streaming_verified") is not True:
+        logger.warning(
+            "Streaming request allowed, but streaming verification was not confirmed: "
+            "method=%s path=%s streaming_verified=%r",
+            method,
+            path,
+            result.get("streaming_verified"),
+        )
     if result.get("allow") and (streaming is None or result.get("streaming_verified") is True):
         verified_stream = VerifiedChunkedPayload(decoded_body, trailers) if decoded_body is not None else None
         return result.get("user_id"), verified_stream, None

@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import logging
 import runpy
 from pathlib import Path
 
@@ -30,7 +31,8 @@ AUTHORIZATION = (
      ("invalid_signature", 403), ("missing_chunk_signature", 400), ("truncated", 400),
      ("missing_trailer_signature", 400), ("length_mismatch", 400), ("invalid_checksum", 400)],
 )
-async def test_verified_signed_trailer_upload_reaches_backend(monkeypatch, scenario, expected):
+async def test_verified_signed_trailer_upload_reaches_backend(monkeypatch, caplog, scenario, expected):
+    caplog.set_level(logging.WARNING, logger="hs_s3_proxy")
     monkeypatch.setenv("S3_ZONE_CONFIG", json.dumps({
         "test": {"bucket_name": "resource", "aws_s3_endpoint_url": "http://backend"}
     }))
@@ -125,6 +127,8 @@ async def test_verified_signed_trailer_upload_reaches_backend(monkeypatch, scena
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.put(path, headers=headers, content=body, params=params)
         assert response.status_code == expected
+        if scenario == "old_auth":
+            assert "Streaming request allowed, but streaming verification was not confirmed" in caplog.text
         assert len(decode_calls) == 1
         if verification_calls:
             chunks = verification_calls[0]["streaming"]["chunks"]
