@@ -2,6 +2,7 @@
 import datetime
 import os
 import shutil
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from dateutil import tz
@@ -3911,7 +3912,8 @@ class CompositeResourceTest(
         # ensure files are overwriting
         self.assertEqual(self.composite_resource.files.count(), 2)
 
-    def test_unzip_aggregation(self):
+    @patch("hs_file_types.models.reftimeseries.urlopen", return_value=None)
+    def test_unzip_aggregation(self, mock_urlopen):
         """Test that when a zip file gets unzipped at data/contents/ where the contents includes a
         single file aggregation.  Testing the aggregation is recognized on unzip"""
 
@@ -3930,13 +3932,15 @@ class CompositeResourceTest(
             zip_file_rel_path,
             bool_remove_original=False,
         )
+        mock_urlopen.assert_called()
 
         # resource should have 2 files now
         self.assertEqual(self.composite_resource.files.count(), 2)
         # there should be a referenced time series now
         self.assertEqual(RefTimeseriesLogicalFile.objects.all().count(), 1)
 
-    def test_unzip_aggregation_overwrite(self):
+    @patch("hs_file_types.models.reftimeseries.urlopen", return_value=None)
+    def test_unzip_aggregation_overwrite(self, mock_urlopen):
         """Test that when a zip file gets unzipped at data/contents/ where the contents includes a
         single file aggregation.  Testing aggregation is overwritten when overwrite is True"""
 
@@ -3956,6 +3960,7 @@ class CompositeResourceTest(
             bool_remove_original=False,
             overwrite=True,
         )
+        mock_urlopen.assert_called()
 
         # resource should have 2 files now
         self.assertEqual(self.composite_resource.files.count(), 2)
