@@ -265,10 +265,8 @@ class S3Storage(S3Storage):
         self.setAVU(coll_path, "empty_folders", folder_delimiter.join(folders))
 
     def remove_folder(self, res_id, path, AVU_only=False):
-        folders = self._empty_folders(res_id)
-        for folder in folders:
-            if folder.startswith(path):
-                folders.remove(folder)
+        prefix = path.strip("/") + "/"
+        folders = [f for f in self._empty_folders(res_id) if not f"{f}/".startswith(prefix)]
         self.setAVU(res_id, "empty_folders", folder_delimiter.join(folders))
         if not AVU_only:
             src_bucket, src_zone = bucket_and_zone(path)
