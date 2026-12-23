@@ -53,7 +53,11 @@ def verify_recaptcha_token(token: str) -> RecaptchaVerifyResult:
         assessment.event.site_key = settings.RECAPTCHA_ENTERPRISE_SITE_KEY
         assessment.event.expected_action = "download"
 
-        response = client.create_assessment(request={"parent": project_name, "assessment": assessment})
+        response = client.create_assessment(
+            request={"parent": project_name, "assessment": assessment},
+            timeout=15,
+            retry=None,
+        )
 
         # Checks for a valid token and assessment.
         if not response.token_properties.valid:

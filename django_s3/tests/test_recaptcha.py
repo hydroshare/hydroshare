@@ -1,10 +1,13 @@
 """Tests for reCAPTCHA Enterprise download verification."""
 
+import runpy
+import sys
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase, override_settings
 from django.core.exceptions import ImproperlyConfigured
-from google.api_core.exceptions import ServiceUnavailable
+from google.api_core.exceptions import DeadlineExceeded, ServiceUnavailable
 
 from django_s3.recaptcha import verify_recaptcha_token
 
@@ -28,9 +31,12 @@ class RecaptchaVerifyTokenTests(SimpleTestCase):
         assessment.risk_analysis.score = 0.8
         client.return_value.create_assessment.return_value = assessment
         self.assertTrue(verify_recaptcha_token("valid-token").valid)
+        client.assert_called_once_with()
         request = client.return_value.create_assessment.call_args.kwargs["request"]
         self.assertEqual(request["assessment"].event.token, "valid-token")
         self.assertEqual(request["assessment"].event.expected_action, "download")
+        self.assertEqual(client.return_value.create_assessment.call_args.kwargs["timeout"], 15)
+        self.assertIsNone(client.return_value.create_assessment.call_args.kwargs["retry"])
 
         assessment.token_properties.action = "login"
         self.assertFalse(verify_recaptcha_token("token").valid)
@@ -69,5 +75,34 @@ class RecaptchaVerifyTokenTests(SimpleTestCase):
 
     @patch("google.cloud.recaptchaenterprise_v1.RecaptchaEnterpriseServiceClient")
     def test_api_failure_is_rejected(self, client):
-        client.return_value.create_assessment.side_effect = ServiceUnavailable("unavailable")
-        self.assertFalse(verify_recaptcha_token("token").valid)
+        for error in (ServiceUnavailable("unavailable"), DeadlineExceeded("deadline exceeded")):
+            with self.subTest(error=type(error).__name__):
+                client.return_value.create_assessment.side_effect = error
+                with self.assertLogs("django_s3.recaptcha", level="ERROR"):
+                    result = verify_recaptcha_token("token")
+                self.assertFalse(result.valid)
+                self.assertEqual(result.reason, f"Verification error: {type(error).__name__}")
+
+
+class WsgiGeventTests(SimpleTestCase):
+    def test_grpc_initialized_before_django_only_when_sockets_are_patched(self):
+        wsgi_path = Path(__file__).resolve().parents[2] / "hydroshare" / "wsgi.py"
+        for patched in (None, False, True):
+            with self.subTest(patched=patched):
+                monkey = None if patched is None else Mock()
+                if monkey is not None:
+                    monkey.is_module_patched.return_value = patched
+                stages = []
+                with patch("grpc.experimental.gevent.init_gevent",
+                           side_effect=lambda: stages.append("grpc")) as init_gevent, \
+                        patch("django.core.wsgi.get_wsgi_application",
+                              side_effect=lambda: stages.append("django")), \
+                        patch.dict(sys.modules, {"gevent.monkey": monkey}):
+                    runpy.run_path(str(wsgi_path))
+                self.assertEqual(stages, ["grpc", "django"] if patched else ["django"])
+                if patched:
+                    init_gevent.assert_called_once_with()
+                else:
+                    init_gevent.assert_not_called()
+                if monkey is not None:
+                    monkey.is_module_patched.assert_called_once_with("socket")
