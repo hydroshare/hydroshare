@@ -216,8 +216,8 @@ def _download(request, path, use_async, budget, recaptcha_bypass=False, *args, *
     is_zip_download = False
     is_zip_request = request.GET.get('zipped', "False").lower() == "true"
     is_aggregation_request = request.GET.get('aggregation', "False").lower() == "true"
-    api_request = kwargs.get('rest_call', False) or (
-        request.META.get('CSRF_COOKIE', None) is None and not is_ajax(request)
+    api_request = not is_ajax(request) and (
+        kwargs.get('rest_call', False) or request.META.get('CSRF_COOKIE', None) is None
     )
     aggregation_name = None
     is_sf_request = False

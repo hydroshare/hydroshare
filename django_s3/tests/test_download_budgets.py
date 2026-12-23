@@ -606,6 +606,56 @@ class DownloadBudgetViewTests(BudgetTestMixin, SimpleTestCase):
         self.assertEqual(response.status_code, 302)
         charge.assert_not_called()
 
+    def _single_file_zip_patches(self, authorize, resource_type, create_zip, notification):
+        resource = Mock(resource_type="GenericResource", size=5)
+        resource.is_folder.return_value = False
+        resource.get_s3_storage.return_value.exists.return_value = True
+        authorize.return_value = (resource, True, None)
+        resource_type.return_value = Mock()
+        create_zip.apply_async.return_value.task_id = "task"
+        notification.return_value = {"id": "task", "name": "zip download"}
+
+    def _zipped_single_file_request(self, **headers):
+        request = RequestFactory().get(
+            "/django_s3/rest_download/resource/data/contents/file?zipped=true", **headers
+        )
+        request.user = AnonymousUser()
+        return request
+
+    @patch("django_s3.views._charge_build_byte_budget", return_value=None)
+    @patch("django_s3.views._zip_input_size", return_value=5)
+    @patch("django_s3.views.get_task_user_id", return_value=None)
+    @patch("django_s3.views.get_or_create_task_notification")
+    @patch("django_s3.views.create_temp_zip")
+    @patch("django_s3.views.check_resource_type")
+    @patch("django_s3.views.authorize")
+    def test_ajax_single_file_zip_returns_task_notification(
+            self, authorize, resource_type, create_zip, notification, _user, _size, _charge):
+        self._single_file_zip_patches(authorize, resource_type, create_zip, notification)
+        request = self._zipped_single_file_request(HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+
+        response = download(request, "resource/data/contents/file")
+        self.assertEqual(json.loads(response.content), {"id": "task", "name": "zip download"})
+        notification.assert_called_once()
+
+    @patch("django_s3.views._charge_build_byte_budget", return_value=None)
+    @patch("django_s3.views._zip_input_size", return_value=5)
+    @patch("django_s3.views.get_task_user_id", return_value=None)
+    @patch("django_s3.views.get_or_create_task_notification")
+    @patch("django_s3.views.create_temp_zip")
+    @patch("django_s3.views.check_resource_type")
+    @patch("django_s3.views.authorize")
+    def test_non_ajax_rest_call_single_file_zip_returns_zip_status(
+            self, authorize, resource_type, create_zip, notification, _user, _size, _charge):
+        self._single_file_zip_patches(authorize, resource_type, create_zip, notification)
+        request = self._zipped_single_file_request()
+
+        response = rest_download(request, "resource/data/contents/file")
+        payload = json.loads(response.content)
+        self.assertEqual(payload["zip_status"], "Not ready")
+        self.assertEqual(payload["task_id"], "task")
+        notification.assert_not_called()
+
 
 class DownloadAuthenticationTests(BudgetTestMixin, TestCase):
     def setUp(self):
