@@ -814,7 +814,7 @@ def create_temp_zip(resource_id, input_path, output_path, aggregation_name=None,
     else:  # regular folder to zip
         istorage.zipup(output_path, input_path)
     res.update_download_count()
-    return istorage.signed_url(output_path)
+    return istorage.signed_url(output_path, expire=settings.TASK_PRESIGNED_URL_EXPIRY_SECONDS)
 
 
 @shared_task
@@ -862,7 +862,7 @@ def create_bag_by_s3(resource_id, create_zip=True):
                     chksum = istorage.checksum(bag_path)
                     res.bag_checksum = chksum
                 res.update_download_count()
-                return istorage.signed_url(bag_path)
+                return istorage.signed_url(bag_path, expire=settings.TASK_PRESIGNED_URL_EXPIRY_SECONDS)
             except SessionException as ex:
                 raise SessionException(-1, '', ex.stderr)
         else:

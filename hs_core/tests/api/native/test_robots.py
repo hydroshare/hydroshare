@@ -1,11 +1,8 @@
 
 from unittest import TestCase
 
-from django.contrib.sites.models import Site
-from django.core.management import call_command
 from django.http import HttpResponse
-from django.test import RequestFactory, SimpleTestCase, TestCase as DjangoTestCase, override_settings
-from robots.models import Rule, Url
+from django.test import RequestFactory, SimpleTestCase, override_settings
 
 from hs_core.middleware import RobotsIndexMiddleware
 from hs_core.robots import RobotFilter
@@ -92,35 +89,3 @@ class TestRobotsIndexMiddleware(SimpleTestCase):
         result = middleware.process_response(request, response)
 
         self.assertNotIn("X-Robots-Tag", result)
-
-
-class TestPreventWebCrawlingCommand(DjangoTestCase):
-
-    @override_settings(ROBOTS_USE_SITEMAP=False)
-    def test_robots_txt_does_not_advertise_sitemap_when_disabled(self):
-        response = self.client.get("/robots.txt")
-
-        self.assertEqual(response.status_code, 200)
-        self.assertNotContains(response, "Sitemap:")
-
-    @override_settings(ROBOTS_USE_SITEMAP=True)
-    def test_robots_txt_advertises_sitemap_when_enabled(self):
-        response = self.client.get("/robots.txt")
-
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Sitemap:")
-
-    @override_settings(ROBOTS_INDEX_HTML=False)
-    def test_removes_root_disallow_and_keeps_specific_rules(self):
-        site = Site.objects.create(domain="beta.example.org", name="Beta")
-        root_url = Url.objects.create(pattern="/")
-        api_url = Url.objects.create(pattern="/hsapi/")
-        rule = Rule(robot="*", crawl_delay=5)
-        rule.save()
-        rule.sites.add(site)
-        rule.disallowed.add(root_url, api_url)
-
-        call_command("prevent_web_crawling")
-
-        self.assertFalse(rule.disallowed.filter(pattern="/").exists())
-        self.assertTrue(rule.disallowed.filter(pattern="/hsapi/").exists())

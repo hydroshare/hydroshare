@@ -190,6 +190,12 @@ AUTHENTICATION_BACKENDS = [
     "theme.backends.CaseInsensitiveMezzanineBackend",
 ]
 
+# Whether crawling is allowed. When True, /robots.txt allows crawlers (except known bulk crawlers
+# from downloads and the API) and /llms.txt is served. When False, /robots.txt disallows everything
+# and /llms.txt returns 404. Set to True in local_settings for deployments that should be indexed
+# and used by agents (e.g. production).
+ALLOW_WEB_CRAWLING = False
+
 # Wether to enable OIDC auth via mozilla_django_oidc
 # Default false to enable local development
 # Set to true in local_settings if desired for specific deployment
@@ -298,6 +304,25 @@ CACHES = {
         "LOCATION": "redis://redis:6379/0",
     }
 }
+
+# Anonymous download budgets use Redis shared by all web instances.
+# Refill rates are expressed in requests/second and bytes/second, respectively.
+ANONYMOUS_DOWNLOAD_BUDGETS = {
+    "requests": {"capacity": 2700, "refill_rate": 2700 / 3600},
+    "bytes": {"capacity": 1_000_000_000_000, "refill_rate": 100_000_000_000 / 3600},
+}
+ANONYMOUS_DOWNLOAD_REDIS_URL = None  # None uses the default Redis cache location.
+ANONYMOUS_DOWNLOAD_BUDGET_KEY_PREFIX = "dl:anon"
+# Build charges estimate input size with archive overhead, capped in bytes.
+ANONYMOUS_DOWNLOAD_ZIP_OVERHEAD_FACTOR = 1.02
+ANONYMOUS_DOWNLOAD_BAG_OVERHEAD_FACTOR = 1.08
+ANONYMOUS_DOWNLOAD_MAX_ESTIMATED_SIZE = 500 * 1024 * 1024 * 1024  # Bytes (500 GiB).
+
+# reCAPTCHA Enterprise settings for download verification after budget exhaustion.
+# Separate from legacy RECAPTCHA_* settings used in signup form.
+RECAPTCHA_ENTERPRISE_MIN_SCORE = 0.5
+RECAPTCHA_ENTERPRISE_SITE_KEY = None  # Public site key for browser challenges.
+RECAPTCHA_ENTERPRISE_PROJECT_ID = None  # GCP project ID.
 
 # URL prefix for static files.
 # Example: "http://media.lawrence.com/static/"
@@ -1008,6 +1033,11 @@ BULK_UPDATE_CREATE_BATCH_SIZE = 1000
 ACCESS_CONTROL_CHANGE_ENDPOINT = None
 PUBLISHER_USER_NAME = "published"
 DEFAULT_QUOTA_VALUE = 20
+
+# Lifetime in seconds of presigned S3 URLs minted for immediate redirects from download()
+DOWNLOAD_PRESIGNED_URL_EXPIRY_SECONDS = 30
+# Lifetime in seconds of presigned S3 URLs returned as payloads of zip/bag background tasks
+TASK_PRESIGNED_URL_EXPIRY_SECONDS = 600
 DEFAULT_QUOTA_UNIT = "GB"
 
 BROKER_URL = 'redis://redis:6379/0'
