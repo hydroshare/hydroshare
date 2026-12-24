@@ -1,4 +1,4 @@
-FROM hydroshare/hs_docker_base:0fc77e9
+FROM hydroshare/hs_docker_base:0af406f
 
 ADD . /hydroshare
 
