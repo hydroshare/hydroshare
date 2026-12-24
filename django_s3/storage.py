@@ -149,17 +149,16 @@ class S3Storage(S3Storage):
                         # If so, we do can save a database lookup for the output zone
                         in_bucket_name, in_zone = bucket_and_zone(in_name)
                         resource_id = in_name.split('/')[0]
-                        in_bucket = self.connection(in_zone).Bucket(in_bucket_name)
-                        filesCollection = in_bucket.objects.filter(Prefix=in_name).all()
                         if not in_prefix:
                             in_prefix = os.path.dirname(in_name) if self.isDir(in_name) else in_name
-                        for file_key in filesCollection:
-                            if file_key.key.startswith(f"{resource_id}/.hsmetadata/") or \
-                               file_key.key.startswith(f"{resource_id}/.hsjsonld/"):
+                        for entry in self.iter_objects(in_bucket_name, in_zone, in_name):
+                            key = entry["Key"]
+                            if key.startswith(f"{resource_id}/.hsmetadata/") or \
+                               key.startswith(f"{resource_id}/.hsjsonld/"):
                                 continue
-                            relative_path = file_key.key[len(in_prefix):].strip("/")
+                            relative_path = key[len(in_prefix):].strip("/")
                             with zip_archive.open(relative_path, 'w', force_zip64=True) as zip_archive_file:
-                                chunk_request(zip_archive_file, in_bucket_name, file_key.key, in_zone)
+                                chunk_request(zip_archive_file, in_bucket_name, key, in_zone)
         except ClientError as e:
             if "An error occurred (InvalidRequest) when calling the CompleteMultipartUpload operation:" in str(e):
                 raise QuotaException("Bucket quota exceeded. Please contact your system administrator.")
@@ -242,11 +241,10 @@ class S3Storage(S3Storage):
         if super().exists(name):
             return True
         bucket_name, zone = bucket_and_zone(name)
-        bucket = self.connection(zone).Bucket(bucket_name)
-        for f in bucket.objects.filter(Prefix=name):
-            if f.key == name:
+        for entry in self.iter_objects(bucket_name, zone, name):
+            if entry["Key"] == name:
                 return True
-            elif f.key.startswith(name.strip("/") + "/"):
+            elif entry["Key"].startswith(name.strip("/") + "/"):
                 return True
 
         resource_id_and_relative_path = name.split("/data/contents/")
@@ -273,8 +271,8 @@ class S3Storage(S3Storage):
         if not AVU_only:
             src_bucket, src_zone = bucket_and_zone(path)
             src_name = path.strip("/") + "/"
-            for file in self.connection(src_zone).Bucket(src_bucket).objects.filter(Prefix=src_name):
-                self.connection(src_zone).Object(src_bucket, file.key).delete()
+            for entry in self.iter_objects(src_bucket, src_zone, src_name):
+                self.connection(src_zone).Object(src_bucket, entry["Key"]).delete()
 
     def copyFiles(self, src_path, dest_path, delete_src=False):
         """
@@ -289,7 +287,6 @@ class S3Storage(S3Storage):
         """
         src_bucket, src_zone = bucket_and_zone(src_path)
         dst_bucket, dest_zone = bucket_and_zone(dest_path)
-        bucket = self.connection(src_zone).Bucket(src_bucket)
 
         if self.isFile(src_path):
             self._streaming_copy(
@@ -305,9 +302,9 @@ class S3Storage(S3Storage):
                 self.connection(src_zone).Object(src_bucket, src_path).delete()
         else:
             # copy files
-            for file in bucket.objects.filter(Prefix=src_path):
-                src_file_path = file.key
-                dst_file_path = file.key.replace(src_path, dest_path)
+            for entry in self.iter_objects(src_bucket, src_zone, src_path):
+                src_file_path = entry["Key"]
+                dst_file_path = src_file_path.replace(src_path, dest_path)
                 self._streaming_copy(
                     src_file_path,
                     dst_file_path,
@@ -342,11 +339,10 @@ class S3Storage(S3Storage):
         :param resource_id: the resource id
         """
         bucket_name, zone = bucket_and_zone(resource_id)
-        bucket = self.connection(zone).Bucket(bucket_name)
         checksums = []
         strip_length = len(resource_id + "/")
-        for file in bucket.objects.filter(Prefix=os.path.join(resource_id, "data")):
-            checksums.append({file.key[strip_length:]: file.e_tag.strip('"')})
+        for entry in self.iter_objects(bucket_name, zone, os.path.join(resource_id, "data")):
+            checksums.append({entry["Key"][strip_length:]: entry["ETag"].strip('"')})
         with tempfile.NamedTemporaryFile() as f:
             for checksum in checksums:
                 f.write(f"{list(checksum.values())[0]}    {list(checksum.keys())[0]}\n".encode())
@@ -433,11 +429,11 @@ class S3Storage(S3Storage):
             # Nothing to move if in the same zone
             return
 
-        bucket = self.connection(src_zone).Bucket(src_bucket)
         files_to_delete = []
-        for file in bucket.objects.filter(Prefix=resource_id):
-            self._copy_object(file.key, file.key, src_bucket, src_zone, dst_bucket, dest_zone)
-            files_to_delete.append(file.key)
+        for entry in self.iter_objects(src_bucket, src_zone, resource_id):
+            key = entry["Key"]
+            self._copy_object(key, key, src_bucket, src_zone, dst_bucket, dest_zone)
+            files_to_delete.append(key)
 
         for src_file_path in files_to_delete:
             self.connection(src_zone).Object(src_bucket, src_file_path).delete()

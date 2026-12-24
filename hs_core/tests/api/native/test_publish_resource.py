@@ -194,7 +194,7 @@ class TestPublishResource(MockS3TestCaseMixin, TestCase):
         pub_bucket = settings.RESOURCE_S3_ZONES_CONFIG['published']['bucket_name']
 
         def object_keys(zone, bucket):
-            return {obj.key for obj in istorage.connection(zone).Bucket(bucket).objects.filter(Prefix=res_id)}
+            return {entry["Key"] for entry in istorage.iter_objects(bucket, zone, res_id)}
 
         # before publishing, the resource files live only in the default bucket
         self.assertEqual(bucket_and_zone(res_id), (res_bucket, 'hydroshare'))
