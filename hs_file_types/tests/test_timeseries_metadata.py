@@ -59,6 +59,32 @@ class TimeSeriesFileTypeTest(MockS3TestCaseMixin, TransactionTestCase,
         self.odm2_csv_file_name = 'ODM2_Multi_Site_One_Variable_Test.csv'
         self.odm2_csv_file = 'hs_file_types/tests/data/{}'.format(self.odm2_csv_file_name)
 
+    def test_copy_repeated_processing_level_codes(self):
+        self.create_composite_resource()
+        source = TimeSeriesLogicalFile.create(self.composite_resource)
+        source.save()
+        # Existing resources can have distinct processing levels with the same code.
+        levels = [
+            ('1', 'Filtered', 'Outliers removed', ['series-a', 'series-b']),
+            ('1', 'Corrected', 'Drift corrected', ['series-c']),
+        ]
+        for code, definition, explanation, series_ids in levels:
+            ProcessingLevel.objects.create(content_object=source.metadata, processing_level_code=code,
+                                           definition=definition, explanation=explanation, series_ids=series_ids)
+
+        self.create_composite_resource()
+        copied = source.get_copy(self.composite_resource)
+        fields = ('processing_level_code', 'definition', 'explanation', 'series_ids')
+        self.assertCountEqual(copied.metadata.processing_levels.values_list(*fields), levels)
+        self.assertCountEqual(source.metadata.processing_levels.values_list(*fields), levels)
+
+        # New and edited elements still have to use unique codes.
+        with self.assertRaises(ValidationError):
+            copied.metadata.create_element('ProcessingLevel', processing_level_code='1', series_ids=['series-d'])
+        other = copied.metadata.create_element('ProcessingLevel', processing_level_code='2', series_ids=['series-d'])
+        with self.assertRaises(ValidationError):
+            copied.metadata.update_element('ProcessingLevel', other.id, processing_level_code='1')
+
     def test_create_aggregation_from_sqlite_file_1(self):
         # here we are using a valid sqlite file for setting it
         # to TimeSeries file type which includes metadata extraction
