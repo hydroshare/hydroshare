@@ -2359,6 +2359,15 @@ class TimeSeriesLogicalFile(AbstractLogicalFile):
         if sqlite_file is not None:
             sqlite_file.delete()
 
+    def _copy_metadata_element(self, element, **element_args):
+        # Older aggregations can have separate rows with the same code but different
+        # definitions or series. Preserve each row without relaxing create/edit checks.
+        if isinstance(element, ProcessingLevel) and self.metadata.processing_levels.filter(
+                processing_level_code=element.processing_level_code).exists():
+            ProcessingLevel.objects.create(content_object=self.metadata, **element_args)
+        else:
+            super()._copy_metadata_element(element, **element_args)
+
     def get_copy(self, copied_resource):
         """Overrides the base class method"""
 
