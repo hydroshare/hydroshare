@@ -931,6 +931,8 @@ def data_store_move_to_folder(request, pk=None):
         # protect against inadvertent overwrite
         base = os.path.basename(src_storage_path)
         tgt_overwrite = os.path.join(tgt_storage_path, base)
+        if src_storage_path == tgt_overwrite:
+            return HttpResponse('Source is already in the target folder.', status=status.HTTP_400_BAD_REQUEST)
         if not istorage.exists(tgt_overwrite):
             valid_src_paths.append(src_path)  # partly qualified path for operation
         else:
