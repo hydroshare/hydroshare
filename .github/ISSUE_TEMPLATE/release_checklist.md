@@ -31,7 +31,7 @@ You should see your images in the [Cloud Artifact Registry](https://console.clou
 - [ ] Terraform apply changes - review changes and reject if you see unrelated changes
 - [ ] Run collect static cloud run job:
 ```
-gcloud run jobs execute hs-prod-cloud-native-collectstatic \
+gcloud run jobs execute hs-dev-cloud-native-collectstatic \
   --region us-central1 \
   --project hydroshare-sandbox \
   --wait
@@ -69,6 +69,7 @@ gcloud run jobs execute hs-prod-cloud-native-collectstatic \
 - [ ] Create a new resource, check sharing/permission settings, delete new resource
 - [ ] Update the version in the footer via the [Mezzanine admin](https://www.hydroshare.org/admin/theme/siteconfiguration/1/change/)
 - [ ] Developers test around issues
+- [ ] Move all Github issues in the release from "Merged" to "Done" on the [project board](https://github.com/orgs/hydroshare/projects/1/views/1)
 - [ ] Close the release checklist (GitHub issue)
 - [ ] Create a [new release in GH](https://github.com/hydroshare/hydroshare/releases)
 - [ ] Notify the team of the release
