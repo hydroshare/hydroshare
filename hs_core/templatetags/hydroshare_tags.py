@@ -133,42 +133,25 @@ def resource_first_author(content):
     if not content:
         return ''
 
-    first_creator = None
-
-    # Handle list of dictionaries (creator data)
     if isinstance(content, list):
-        for creator_dict in content:
-            if creator_dict.get('order') == 1:
-                # Create a simple object-like structure from the dictionary
-                class CreatorFromDict:
-                    def __init__(self, data):
-                        self.name = data.get('name', '')
-                        self.organization = data.get('organization', '')
-                        self.relative_uri = data.get('relative_uri', '')
-                        self.is_active_user = data.get('is_active_user', False)
-
-                first_creator = CreatorFromDict(creator_dict)
-                break
+        creator = min(content, key=lambda c: (c.get('order') is None, c.get('order')))
+        name = creator.get('name')
+        organization = creator.get('organization')
+        relative_uri = creator.get('relative_uri')
+        is_active_user = creator.get('is_active_user')
     else:
-        # Handle BaseResource object
-        for creator in content.metadata.creators.all():
-            if creator.order == 1:
-                first_creator = creator
-                break
+        creator = content.first_creator
+        if not creator:
+            return ''
+        name = creator.name
+        organization = creator.organization
+        relative_uri = creator.relative_uri
+        is_active_user = creator.is_active_user
 
-    if not first_creator:
-        return ''
-
-    if first_creator.name:
-        if first_creator.relative_uri and first_creator.is_active_user:
-            return format_html('<a href="{desc}">{name}</a>',
-                               desc=first_creator.relative_uri,
-                               name=first_creator.name)
-        else:
-            return format_html('<span>{name}</span>', name=first_creator.name)
-    elif first_creator.organization:
-        return format_html('<span>{name}</span>', name=first_creator.organization)
-
+    if name and relative_uri and is_active_user:
+        return format_html('<a href="{desc}">{name}</a>', desc=relative_uri, name=name)
+    if name or organization:
+        return format_html('<span>{name}</span>', name=name or organization)
     return ''
 
 

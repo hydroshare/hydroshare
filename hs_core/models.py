@@ -3080,8 +3080,8 @@ class AbstractResource(ResourcePermissionsMixin, ResourceS3Mixin):
     @property
     def first_creator(self):
         """Get first creator of resource from metadata."""
-        first_creator = self.metadata.creators.filter(order=1).first()
-        return first_creator
+        # Creator.Meta.ordering already sorts by order. Reuse prefetched creators.
+        return self.metadata.creators.all().first()
 
     def get_metadata_xml(self, pretty_print=True, include_format_elements=True):
         """Get metadata xml for Resource.
@@ -3223,22 +3223,8 @@ class AbstractResource(ResourcePermissionsMixin, ResourceS3Mixin):
             logger.error(f"{CITATION_ERROR} No creators found in cached_metadata for resource {self.short_id}")
             return CITATION_ERROR
 
-        # Find first creator (order == 1)
-        first_creator = next((c for c in cached_creators if c.get('order') == 1), None)
-        if not first_creator:
-            logger.error(f"{CITATION_ERROR} No first creator found in cached_metadata for resource {self.short_id}")
-            return CITATION_ERROR
-
-        # Build authors string — each parse_citation_name call appends ', '; trim the last one
         author_parts = []
-        creator_name = (first_creator.get('name') or '').strip()
-        if first_creator.get('organization') and not creator_name:
-            author_parts.append(first_creator['organization'] + ", ")
-        else:
-            is_non_hs_user = not first_creator.get('hs_user_id')
-            author_parts.append(self.parse_citation_name(creator_name, is_non_hs_user=is_non_hs_user))
-
-        for author in [c for c in cached_creators if c.get('order', 0) > 1]:
+        for author in sorted(cached_creators, key=lambda c: (c.get('order') is None, c.get('order'))):
             author_name = (author.get('name') or '').strip()
             if author.get('organization') and not author_name:
                 author_parts.append(author['organization'] + ", ")
@@ -3246,7 +3232,7 @@ class AbstractResource(ResourcePermissionsMixin, ResourceS3Mixin):
                 is_non_hs_user = not author.get('hs_user_id')
                 author_parts.append(self.parse_citation_name(author_name, is_non_hs_user=is_non_hs_user))
 
-        if len(author_parts[-1]) > 2:
+        if author_parts and len(author_parts[-1]) > 2:
             author_parts[-1] = author_parts[-1][:-2]  # strip trailing ', '
         else:
             logger.error(
