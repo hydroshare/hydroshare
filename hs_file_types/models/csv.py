@@ -731,11 +731,12 @@ class CSVLogicalFile(AbstractLogicalFile):
 
     @property
     def metadata_json_file_path(self):
-        """Returns the storage path of the aggregation metadata json file"""
+        """Return the metadata JSON path, or None if there is no primary file."""
 
         primary_file = self.get_primary_resource_file(self.files.all())
-        meta_file_path = primary_file.storage_path + AggregationMetaFilePath.METADATA_JSON_FILE_ENDSWITH.value
-        return meta_file_path
+        if primary_file is None:
+            return None
+        return primary_file.storage_path + AggregationMetaFilePath.METADATA_JSON_FILE_ENDSWITH.value
 
     def create_aggregation_xml_documents(self, create_map_xml=True):
         super(CSVLogicalFile, self).create_aggregation_xml_documents(create_map_xml)

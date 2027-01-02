@@ -167,6 +167,19 @@ class MetadataJsonFilePathTest(MockS3TestCaseMixin, TransactionTestCase,
 
         self.composite_resource.delete()
 
+    def test_delete_csv_aggregation_without_files(self):
+        self.create_composite_resource(self.csv_file)
+        logical_file = CSVLogicalFile.create(self.composite_resource)
+        logical_file.save()
+        pk = logical_file.pk
+
+        self.assertIsNone(logical_file.metadata_json_file_path)
+        logical_file.logical_delete(self.user)
+        self.assertFalse(CSVLogicalFile.objects.filter(pk=pk).exists())
+        self.assertEqual(self.composite_resource.files.count(), 1)
+
+        self.composite_resource.delete()
+
     def test_fileset_logical_file_metadata_json_file_path(self):
         """Test metadata_json_file_path property for FileSetLogicalFile"""
 
